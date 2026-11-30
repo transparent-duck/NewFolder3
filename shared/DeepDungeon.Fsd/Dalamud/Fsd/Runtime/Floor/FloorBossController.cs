@@ -367,7 +367,7 @@ internal sealed class FloorBossController : IDisposable
         // The PT incense grants Tranquil Moonlight for this floor.
         return dd->DeepDungeonId == 4 &&
             ItemPolicy.AllowsBossSerenity(_items.GetStoneCountAvailableForFloorUse(3), _ctx.Duty.IsBossFloor,
-                LocalStatusRemaining(4584, zeroMeansPermanent: true),
+                LocalStatusRemaining(FloorExplorationController.PtSerenityIncenseStatusId, zeroMeansPermanent: true),
                 _ctx.Knowledge.Floor?.WasStoneUseConfirmed(3) == true) &&
             _items.TryDispatchFloorStone(3, dd, "boss serenity incense", FloorItemUsePurpose.BossSerenity);
     }

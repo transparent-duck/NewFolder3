@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
-using BossMod;
+using DeepDungeon.MechanicGeometry;
 using Dalamud.Bindings.ImGui;
 using MasterPlayer.MechanicRuntime;
 
@@ -58,6 +58,10 @@ public sealed partial class EncounterMechanicHost
     {
         switch (cmd)
         {
+            case MechanicDrawSegments segments:
+                for (var i = 0; i + 1 < segments.Points.Length; i += 2)
+                    EmitEdge(draw, ToV3(segments.Points[i], y), ToV3(segments.Points[i + 1], y), segments.Color, 1.5f);
+                break;
             case MechanicDrawZoneCircle c:
                 EmitCircle(draw, c.Center, c.Radius, y, c.Color, !c.Outline, c.Thickness);
                 break;

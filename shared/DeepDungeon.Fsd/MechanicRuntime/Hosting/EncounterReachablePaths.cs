@@ -30,7 +30,7 @@ internal sealed class EncounterReachablePaths
     }
 
     internal List<Endpoint> Search(INavigationGrid grid, INavigationTerrain terrain, Vector2 start, float range,
-        CancellationToken token)
+        CancellationToken token, Func<Endpoint, bool>? visit = null)
     {
         _grid = grid;
         _terrain = terrain;
@@ -80,8 +80,12 @@ internal sealed class EncounterReachablePaths
             var point = Position(cell);
             var sector = _sector[cell];
             if (sector < 0 && cost >= headingDistance) sector = Sector(point - start);
-            if (cost >= range * .50f)
-                _endpoints.Add(new(cell, point, cost, sector));
+            var endpoint = new Endpoint(cell, point, cost, sector);
+            if (visit != null)
+            {
+                if (visit(endpoint)) break;
+            }
+            else if (cost >= range * .50f) _endpoints.Add(endpoint);
 
             var x = cell % grid.Width;
             var z = cell / grid.Width;

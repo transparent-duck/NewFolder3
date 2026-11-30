@@ -1,4 +1,4 @@
-using BossMod;
+using DeepDungeon.MechanicGeometry;
 using System.Threading;
 namespace MasterPlayer.MechanicRuntime;
 

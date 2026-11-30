@@ -1,12 +1,19 @@
-using BossMod;
-using static BossMod.Components.GenericKnockback;
+using DeepDungeon.MechanicGeometry;
 
 namespace MasterPlayer.MechanicRuntime;
 
-public readonly record struct KnockbackPrediction(Knockback Source, bool StopAtWall, bool StopAfterWall,
+public enum DisplacementKind { None, AwayFromOrigin, TowardsOrigin, DirBackward, DirForward, DirLeft, DirRight }
+public readonly record struct DisplacementWall(WPos Vertex1, WPos Vertex2);
+public readonly record struct DisplacementSource(WPos Origin, float Distance, DateTime Activation,
+    AOEShape? Shape, Angle Direction, DisplacementKind Kind, float MinDistance, DisplacementWall[] SafeWalls,
+    ulong ActorID, bool IgnoreImmunes, uint ActionID, bool ActivationIsEffect);
+
+public readonly partial record struct KnockbackPrediction(DisplacementSource Source, bool StopAtWall, bool StopAfterWall,
     float HitboxRadius, uint PathDependentImmunityStatus)
 {
     public KnockbackMotionTiming Timing { get; init; } = new(double.PositiveInfinity, double.PositiveInfinity);
+    public float PullSpeed { get; init; }
+    internal bool OriginFollowsCaster { get; init; }
     internal ShapeDistance? UnsafeLanding { get; init; }
     internal bool AllowsLanding(Vector2 landing) => UnsafeLanding?.Contains(new(landing.X, landing.Y)) != true;
 }
@@ -21,6 +28,10 @@ public readonly record struct NativeDisplacementObservation(Vector2 Target, Date
         double duration, float progress, float distance) => new(target, at, at, duration,
             progress, distance * (1 - NativeKnockbackCurve.Progress(progress)), true);
     public DateTime End => MovementStart.AddSeconds(Duration * (1 - Progress));
+
+    public static bool SameMotion(NativeDisplacementObservation? first, NativeDisplacementObservation? second) =>
+        first?.Native == second?.Native && first?.ActionId == second?.ActionId &&
+        first?.GlobalSequence == second?.GlobalSequence && first?.Target == second?.Target;
     internal ForcedDisplacement Transition(Vector2 from, DateTime now, double start)
     {
         var begins = start + Math.Max(0, (MovementStart - now).TotalSeconds);
@@ -68,6 +79,82 @@ internal static class NativeKnockbackCurve
 
 internal static class EncounterDisplacement
 {
+    // Unclipped radial projection can amplify the executor's stop tolerance.
+    // Bound every direction in that disk by the tangent angle about the source.
+    internal static bool TryBoundRadialLanding(EncounterPlanningSnapshot snapshot, KnockbackPrediction prediction,
+        in ForcedDisplacement motion, DateTime now, float launchRadius, out float landingRadius)
+    {
+        landingRadius = 0;
+        if (motion.End == motion.At) return true;
+        if (!TryRadialErrorRadius(prediction, motion.From, launchRadius, out landingRadius)) return false;
+        return landingRadius == 0 || (EncounterGeometry.HasDisplacementClearance(snapshot, motion.From, motion.To, launchRadius, landingRadius) &&
+            (prediction.UnsafeLanding is not { } unsafeLanding || unsafeLanding.Distance(new(motion.To.X, motion.To.Y)) >= landingRadius) &&
+            HazardsClear(snapshot, motion, now, launchRadius, landingRadius));
+    }
+
+    internal static bool TryRadialErrorRadius(KnockbackPrediction prediction, Vector2 launch, float launchRadius, out float landingRadius)
+    {
+        landingRadius = 0;
+        var source = prediction.Source;
+        if (launchRadius <= 0 || source.Kind != DisplacementKind.AwayFromOrigin || source.Distance <= 0 ||
+            source.Shape != null || prediction.StopAtWall || prediction.StopAfterWall || source.SafeWalls.Length != 0)
+            return true;
+        var sourceDistance = Vector2.Distance(launch, source.Origin.ToVec2());
+        if (sourceDistance <= launchRadius) return false;
+        var halfAngle = MathF.Asin(launchRadius / sourceDistance) * .5f;
+        landingRadius = launchRadius + 2 * source.Distance * MathF.Sin(halfAngle);
+        return true;
+    }
+
+    private static bool HazardsClear(EncounterPlanningSnapshot snapshot, ForcedDisplacement motion,
+        DateTime now, float launchRadius, float landingRadius)
+    {
+        var distance = Vector2.Distance(motion.From, motion.To);
+        float Radius(Vector2 p) => launchRadius + (landingRadius - launchRadius) *
+            Math.Clamp(Vector2.Distance(motion.From, p) / distance, 0, 1);
+
+        foreach (var hazard in snapshot.Hazards)
+        {
+            if (hazard.Activation == DateTime.MaxValue) continue;
+            var at = (hazard.Activation - now).TotalSeconds;
+            if (at > motion.End) continue;
+            if (hazard.Kind == EncounterHazardKind.Impact)
+            {
+                if (at < motion.At) continue;
+                var point = motion.Position(at);
+                if (!EncounterHazardRules.HasStopClearance(hazard, point, EncounterHazardRules.Clearance(hazard, point), Radius(point))) return false;
+                continue;
+            }
+            var until = Math.Min(motion.End, EncounterHintEvaluator.EndSeconds(hazard, now));
+            at = Math.Max(at, motion.At);
+            if (until < at) continue;
+            if (!PersistentClear(hazard, motion.Position(at), motion.Position(until))) return false;
+        }
+        foreach (var orbit in snapshot.MovingObstacles)
+            if (!OrbitClear(orbit, motion.At, motion.End)) return false;
+        return true;
+
+        bool PersistentClear(in EncounterHazard hazard, Vector2 from, Vector2 to)
+        {
+            var center = (from + to) * .5f;
+            var length = Vector2.Distance(from, to);
+            var clearance = EncounterHazardRules.Clearance(hazard, center);
+            if (EncounterHazardRules.HasStopClearance(hazard, center, clearance, Radius(to) + length * .5f)) return true;
+            return length > EncounterGeometry.SegmentSpacing && clearance >= Radius(center) &&
+                PersistentClear(hazard, from, center) && PersistentClear(hazard, center, to);
+        }
+
+        bool OrbitClear(in EncounterMovingCircle orbit, double from, double to)
+        {
+            var a = motion.Position(from); var b = motion.Position(to);
+            var center = (a + b) * .5f;
+            var length = Vector2.Distance(a, b);
+            var margin = EncounterHintPlanner.HintMargin + Radius(b);
+            if (!EncounterOrbit.Window(orbit, center, now, from, to, margin + length * .5f, out _, out _, out _)) return true;
+            var middle = (from + to) * .5;
+            return length > EncounterGeometry.SegmentSpacing && OrbitClear(orbit, from, middle) && OrbitClear(orbit, middle, to);
+        }
+    }
     internal static ForcedDisplacement? Transition(EncounterPlanningSnapshot snapshot,
         KnockbackPrediction prediction, Vector2 from, in MechanicBranchState branch, double at)
     {
@@ -78,10 +165,11 @@ internal static class EncounterDisplacement
         if (!affected) return new ForcedDisplacement(from, from, at, at, at);
         if (!prediction.Timing.Available) return null;
         var landing = Project(snapshot, prediction, from, branch);
+        var duration = prediction.PullSpeed > 0 ? Vector2.Distance(from, landing) / prediction.PullSpeed : prediction.Timing.Duration;
         return new ForcedDisplacement(from, landing, at,
             at + prediction.Timing.ApplicationDelay,
-            at + prediction.Timing.ApplicationDelay + prediction.Timing.Duration,
-            prediction.Source.Kind is Kind.TowardsOrigin or Kind.DirBackward
+            at + prediction.Timing.ApplicationDelay + duration,
+            prediction.Source.Kind is DisplacementKind.TowardsOrigin or DisplacementKind.DirBackward
                 ? Vector2.Distance(from, landing) : prediction.Source.Distance);
     }
 
@@ -121,7 +209,7 @@ internal static class EncounterDisplacement
     private const float approxHitBoxRadius = 0.499f;
     private const float maxIntersectionError = 0.5f - approxHitBoxRadius;
 
-    private static WPos ProjectLanding(in Knockback s, WPos from, float hitboxRadius,
+    private static WPos ProjectLanding(in DisplacementSource s, WPos from, float hitboxRadius,
         ArenaBounds arena, WPos center, bool stopAtWall, bool stopAfterWall)
     {
         if (s.Shape != null && !s.Shape.Check(from, s.Origin, s.Direction))
@@ -131,12 +219,12 @@ internal static class EncounterDisplacement
 
         var dir = s.Kind switch
         {
-            Kind.AwayFromOrigin => from != s.Origin ? (from - s.Origin).Normalized() : default,
-            Kind.TowardsOrigin => from != s.Origin ? (s.Origin - from).Normalized() : default,
-            Kind.DirBackward => (s.Direction + 180f.Degrees()).ToDirection(),
-            Kind.DirForward => s.Direction.ToDirection(),
-            Kind.DirLeft => s.Direction.ToDirection().OrthoL(),
-            Kind.DirRight => s.Direction.ToDirection().OrthoR(),
+            DisplacementKind.AwayFromOrigin => from != s.Origin ? (from - s.Origin).Normalized() : default,
+            DisplacementKind.TowardsOrigin => from != s.Origin ? (s.Origin - from).Normalized() : default,
+            DisplacementKind.DirBackward => (s.Direction + 180f.Degrees()).ToDirection(),
+            DisplacementKind.DirForward => s.Direction.ToDirection(),
+            DisplacementKind.DirLeft => s.Direction.ToDirection().OrthoL(),
+            DisplacementKind.DirRight => s.Direction.ToDirection().OrthoR(),
             _ => default
         };
         if (dir == default)
@@ -145,12 +233,12 @@ internal static class EncounterDisplacement
         }
 
         var distance = s.Distance;
-        if (s.Kind == Kind.TowardsOrigin)
+        if (s.Kind == DisplacementKind.TowardsOrigin)
         {
             distance = Math.Min(distance, (s.Origin - from).Length() - s.MinDistance);
         }
 
-        if (s.Kind == Kind.DirBackward)
+        if (s.Kind == DisplacementKind.DirBackward)
         {
             var perpendicularDir = s.Direction.ToDirection().OrthoL();
             var perpendicularDistance = Math.Abs((from - s.Origin).Cross(perpendicularDir) / perpendicularDir.Length());

@@ -10,6 +10,8 @@ public interface INavigationGrid : INavigationTerrain
     (int x, int y) WorldToGrid(Vector3 point);
     Vector3 GridToWorld(int x, int y);
     bool IsFree(int x, int y);
+    // Additional stop clearance after the point occupancy check.
+    bool HasStopClearance(Vector3 position);
 }
 
 /// <summary>A spatial route already found on this terrain; passed unchanged to the follower.</summary>
@@ -22,9 +24,19 @@ public static class NavigationGrid
     public static bool Connected(INavigationGrid map, int x, int y, int dx, int dy) =>
         map.IsFree(x + dx, y + dy) && (dx == 0 || dy == 0 || map.IsFree(x + dx, y) && map.IsFree(x, y + dy));
 
-    /// <summary>Nearest free cell centre by world XZ distance. This is a point
+    internal static bool CanOccupy(INavigationGrid grid, Vector3 position)
+    {
+        var (x, y) = grid.WorldToGrid(position);
+        return grid.IsFree(x, y) && grid.CanStand(position);
+    }
+
+    internal static bool CanStopAt(INavigationGrid grid, Vector3 position) =>
+        CanOccupy(grid, position) && grid.HasStopClearance(position);
+
+    /// <summary>Nearest cell centre with room to stop by world XZ distance. This is a point
     /// lookup, not a path query: the starting cell and connecting segment may be blocked.</summary>
-    public static Vector3? NearestFreeXZ(INavigationGrid map, Vector3 point, System.Threading.CancellationToken token)
+    internal static Vector3? NearestStopXZ(INavigationGrid map, Vector3 point, System.Threading.CancellationToken token,
+        Func<Vector2, Vector2, bool>? recoverySegment = null)
     {
         if (map.Width <= 0 || map.Height <= 0) return null;
         var (sx, sy) = map.WorldToGrid(point);
@@ -41,7 +53,9 @@ public static class NavigationGrid
             var p = map.GridToWorld(x, y);
             var dx = p.X - point.X; var dz = p.Z - point.Z;
             var distance = dx * dx + dz * dz;
-            if (distance < bestDistance) { bestDistance = distance; best = p; }
+            if (distance < bestDistance && CanStopAt(map, p) &&
+                (recoverySegment == null || recoverySegment(new(point.X, point.Z), new(p.X, p.Z))))
+            { bestDistance = distance; best = p; }
         }
         Check(sx, sy);
         var maximum = Math.Max(Math.Max(sx, map.Width - 1 - sx), Math.Max(sy, map.Height - 1 - sy));
@@ -72,13 +86,13 @@ public static class NavigationGrid
 internal sealed class LocalNavigationGrid : INavigationGrid
 {
     private readonly INavigationGrid _map;
-    private readonly BossMod.WPos _center;
+    private readonly DeepDungeon.MechanicGeometry.WPos _center;
     private readonly float _radius;
     private readonly int _left, _top;
     public int Width { get; }
     public int Height { get; }
 
-    public LocalNavigationGrid(INavigationGrid map, BossMod.WPos center, float radius)
+    public LocalNavigationGrid(INavigationGrid map, DeepDungeon.MechanicGeometry.WPos center, float radius)
     {
         _map = map;
         _center = center;
@@ -91,7 +105,7 @@ internal sealed class LocalNavigationGrid : INavigationGrid
         Height = Math.Max(0, Math.Min(map.Height - 1, Math.Max(z0, z1)) - _top + 1);
     }
 
-    public bool Matches(INavigationGrid map, BossMod.WPos center, float radius) =>
+    public bool Matches(INavigationGrid map, DeepDungeon.MechanicGeometry.WPos center, float radius) =>
         ReferenceEquals(map, _map) && center == _center && radius == _radius;
     public (int x, int y) WorldToGrid(Vector3 point)
     {
@@ -102,12 +116,13 @@ internal sealed class LocalNavigationGrid : INavigationGrid
     public bool IsFree(int x, int y) =>
         (uint)x < Width && (uint)y < Height && _map.IsFree(x + _left, y + _top);
     public bool CanStand(Vector3 position) => _map.CanStand(position);
+    public bool HasStopClearance(Vector3 position) => _map.HasStopClearance(position);
     public bool CanTraverse(Vector3 from, Vector3 to) => _map.CanTraverse(from, to);
 }
 
 internal sealed class EncounterTerrain(EncounterPlanningSnapshot snapshot) : INavigationTerrain
 {
-    public bool CanStand(Vector3 position) => snapshot.Arena.Contains(new BossMod.WPos(position.X, position.Z) - snapshot.ArenaCenter)
+    public bool CanStand(Vector3 position) => snapshot.Arena.Contains(new DeepDungeon.MechanicGeometry.WPos(position.X, position.Z) - snapshot.ArenaCenter)
         && CanTraverse(position, position);
     public bool CanTraverse(Vector3 from, Vector3 to) =>
         EncounterGeometry.GeometryLegal(snapshot, new(from.X, from.Z), new(to.X, to.Z));
@@ -125,6 +140,9 @@ internal sealed class EncounterTerrainGrid : INavigationGrid
     public Vector2[] Positions { get; }
     public bool[] Walkable { get; }
     public byte[] Edges { get; }
+    public bool Matches(EncounterPlanningSnapshot other) =>
+        ReferenceEquals(_topology.Arena, other.Arena) && _topology.ArenaCenter == other.ArenaCenter &&
+        ReferenceEquals(_topology.PhysicalBossFloor, other.PhysicalBossFloor);
     public EncounterTerrainGrid(EncounterPlanningSnapshot snapshot, System.Threading.CancellationToken token)
     {
         _topology = snapshot with { StaticObstacles = [], TemporaryObstacles = [], Hints = null };
@@ -138,7 +156,7 @@ internal sealed class EncounterTerrainGrid : INavigationGrid
         {
             if ((i & 255) == 0) token.ThrowIfCancellationRequested();
             var p = Positions[i] = new(OriginX + i % Width * Resolution, OriginZ + i / Width * Resolution);
-            Walkable[i] = snapshot.Arena.Contains(new BossMod.WPos(p.X, p.Y) - snapshot.ArenaCenter)
+            Walkable[i] = snapshot.Arena.Contains(new DeepDungeon.MechanicGeometry.WPos(p.X, p.Y) - snapshot.ArenaCenter)
                 && EncounterGeometry.GeometryLegal(_topology, p, p);
         }
         for (var i = 0; i < count; ++i)
@@ -158,8 +176,9 @@ internal sealed class EncounterTerrainGrid : INavigationGrid
         ((int)MathF.Round((point.X - OriginX) / Resolution), (int)MathF.Round((point.Z - OriginZ) / Resolution));
     public Vector3 GridToWorld(int x, int y) => new(OriginX + x * Resolution, 0, OriginZ + y * Resolution);
     public bool IsFree(int x, int y) => (uint)x < Width && (uint)y < Height && Walkable[y * Width + x];
-    public bool CanStand(Vector3 position) => _topology.Arena.Contains(new BossMod.WPos(position.X, position.Z) - _topology.ArenaCenter)
+    public bool CanStand(Vector3 position) => _topology.Arena.Contains(new DeepDungeon.MechanicGeometry.WPos(position.X, position.Z) - _topology.ArenaCenter)
         && CanTraverse(position, position);
     public bool CanTraverse(Vector3 from, Vector3 to) =>
         EncounterGeometry.GeometryLegal(_topology, new(from.X, from.Z), new(to.X, to.Z));
+    public bool HasStopClearance(Vector3 position) => EncounterGeometry.HasStopClearance(_topology, position);
 }

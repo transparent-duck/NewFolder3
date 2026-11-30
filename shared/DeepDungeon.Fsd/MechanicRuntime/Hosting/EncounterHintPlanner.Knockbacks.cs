@@ -1,15 +1,93 @@
 using System.Numerics;
 using System.Threading;
-using BossMod;
+using DeepDungeon.MechanicGeometry;
 
 namespace MasterPlayer.MechanicRuntime;
 
 public sealed partial class EncounterHintPlanner
 {
+    private static double MaximumBridgeSlack(KnockbackPrediction[] events, int first)
+    {
+        var ceiling = double.PositiveInfinity;
+        for (var next = first + 1; next < events.Length; ++next)
+        {
+            var previous = events[next - 1];
+            var gap = (events[next].Source.Activation - previous.Source.Activation).TotalSeconds;
+            if (previous.Source.Shape == null && (previous.Source.IgnoreImmunes || previous.PathDependentImmunityStatus == 0))
+                gap -= previous.Timing.ApplicationDelay + (previous.PullSpeed > 0 ? 0 : previous.Timing.Duration);
+            ceiling = Math.Min(ceiling, gap);
+        }
+        return ceiling;
+    }
+
+    // Reuse the launch guide sites to try promising direct approaches before
+    // filling the early phase's lattice. The distance is only an ordering hint.
+    private void SeedShortKnockbackBridges(EncounterRouteRequest q, int rootLabel, SafeState root, int first,
+        CancellationToken token)
+    {
+        if (CandidateBudgetExpired()) return;
+        var launch = _timedTargets.FindIndex(t => t.Launch && t.Phase == first);
+        var nextLaunch = _timedTargets.FindIndex(t => t.Launch && t.Phase == first + 1);
+        if (launch < 0 || nextLaunch < 0 || first + 1 >= q.Snapshot.Knockbacks.Length) return;
+        var receiptUntil = ReceiptWaitUntil(q, root);
+        ExpandKnockback(q, rootLabel, root, receiptUntil);
+        var reach = (float)_timedTargets[launch].At * q.Speed;
+        var prediction = q.Snapshot.Knockbacks[first];
+        var sites = _guideSites[nextLaunch];
+        if (sites.Count == 0) return;
+        var candidates = new List<(double Bridge, float Approach, int Node)>();
+        foreach (var node in _guideSites[launch])
+        {
+            token.ThrowIfCancellationRequested();
+            if (CandidateBudgetExpired()) return;
+            var position = _positions[node];
+            var approach = Vector2.DistanceSquared(q.Position, position);
+            if (approach >= reach * reach || !EncounterDisplacement.TryRadialErrorRadius(prediction, position,
+                NavigationFollower.Arrival, out var errorRadius)) continue;
+            var landing = EncounterDisplacement.Project(q.Snapshot, prediction, position, default);
+            candidates.Add((NearestLaunchDistance(landing, nextLaunch, sites) + errorRadius, approach, node));
+        }
+        candidates.Sort();
+        foreach (var (_, _, node) in candidates.Take(DirectCandidates))
+        {
+            if (CandidateBudgetExpired()) return;
+            token.ThrowIfCancellationRequested();
+            RelaxInterval(q, rootLabel, node, receiptUntil);
+            var range = _nodeIntervals[node];
+            for (var interval = range.Start; interval < range.Start + range.Count; ++interval)
+            {
+                var label = _bestLabels[LabelSlot(interval, root.PositionGoalContact)];
+                if (label >= 0 && _states[label].Knockback == first)
+                    ExpandKnockback(q, label, _states[label], ReceiptWaitUntil(q, _states[label]));
+            }
+        }
+    }
+
+    private double NearestLaunchDistance(Vector2 point, int launch, List<int> sites)
+    {
+        var best = float.PositiveInfinity;
+        foreach (var row in _guideRows[launch])
+        {
+            var dz = _positions[sites[row.Start]].Y - point.Y;
+            if (dz * dz >= best) continue;
+            var lo = row.Start;
+            var hi = row.Start + row.Count;
+            while (lo < hi)
+            {
+                var mid = (lo + hi) / 2;
+                if (_positions[sites[mid]].X < point.X) lo = mid + 1;
+                else hi = mid;
+            }
+            if (lo < row.Start + row.Count) best = MathF.Min(best, Vector2.DistanceSquared(point, _positions[sites[lo]]));
+            if (lo > row.Start) best = MathF.Min(best, Vector2.DistanceSquared(point, _positions[sites[lo - 1]]));
+        }
+        return Math.Sqrt(best);
+    }
+
     // A known native prefix has no input choices. Check it once, then let the
     // same SIPP solver plan from its observed landing/release. This does not
     // turn ordinary knockbacks into a history/tree-search problem.
-    private EncounterRoute? PlanAfterObservedDisplacement(EncounterRouteRequest q)
+    private EncounterRoute? PlanAfterObservedDisplacement(EncounterRouteRequest q, CancellationToken token)
     {
         var observed = q.Displacement!.Value;
         var motion = observed.Transition(q.Position, q.Now, 0);
@@ -33,8 +111,8 @@ public sealed partial class EncounterHintPlanner
                 Continuation = null,
             };
             _positions[_count] = future.Position;
-            if (!Prepare(future)) return null;
-            var tail = PlanIntervals(future, CancellationToken.None);
+            if (!Prepare(future, token)) return null;
+            var tail = PlanIntervals(future, token);
             if (tail == null) return null;
             var points = new List<EncounterRoutePoint>(tail.Points.Length + 1)
             { new(q.Position, 0), new(motion.To, motion.End) { GameDriven = true, CommandVelocity = Vector2.Zero } };
@@ -63,34 +141,39 @@ public sealed partial class EncounterHintPlanner
         _states.Add(new(node, new(start, end)) { Knockback = phase });
     }
 
-    private bool TerminalClear(EncounterRouteRequest q, SafeState state, double arrival)
+    private bool TerminalClear(EncounterRouteRequest q, SafeState state)
         => q.CanEndAt(IntervalPosition(state), _planningHorizon, default)
-            && (state.ExactPosition is { } landing
-                ? TerminalAssessment(q, landing, arrival).Hits == 0
-                : TerminalClear(q, state.Node, arrival));
+            && CanWaitAt(q, state, _planningHorizon, _allowExposedTerminal);
 
-    private void ExpandKnockback(EncounterRouteRequest q, int parent, SafeState source)
+    private void ExpandKnockback(EncounterRouteRequest q, int parent, SafeState source, double receiptUntil)
     {
         var events = q.Snapshot.Knockbacks;
         var eventIndex = source.Knockback;
         var at = (events[eventIndex].Source.Activation - q.Now).TotalSeconds;
-        if (at < source.Arrival || at > source.Window.End) return;
+        var slack = at - source.Arrival - (source.LandingRadius == 0 ? source.LandingTravelReserve : 0);
+        if (slack < 0 || at > source.Window.End) return;
+        // The first forecast launch has no preceding displacement bridge.
+        var afterLanding = eventIndex > 0 && events[eventIndex - 1].Source.Activation >= q.Now;
         var from = IntervalPosition(source);
         var waiting = at > source.Arrival
             ? AssessInterval(q, from, from, source.Arrival, at, source.Parent < 0)
             : new EncounterTransitionResult(true, 0, 0, false);
-        if (!waiting.GeometryValid || waiting.Hits != 0
+        if (!waiting.GeometryValid || waiting.Hits != 0 || !CanWaitAt(q, source, at)
             || EncounterHintEvaluator.Violations(q.Snapshot, from, q.Now, at, out _) != 0) return;
         if (EncounterDisplacement.Transition(q.Snapshot, events[eventIndex], from, default, at) is not { } motion) return;
         var landing = motion.To;
         var next = eventIndex + 1;
         var end = next < events.Length ? (events[next].Source.Activation - q.Now).TotalSeconds : _planningHorizon;
         if (motion.End > end || !events[eventIndex].AllowsLanding(landing) || !TerrainLegal(q, from, landing)) return;
+        var launchRadius = source.LandingRadius > 0 ? source.LandingRadius :
+            source.Node == _count && EncounterRouteRequest.IsStopped(q.Velocity) ? 0 : NavigationFollower.Arrival;
+        if (!EncounterDisplacement.TryBoundRadialLanding(q.Snapshot, events[eventIndex], motion, q.Now, launchRadius, out var landingRadius)) return;
         var forced = EncounterDisplacement.Assess(q.Snapshot, motion, q.Now);
         if (!forced.GeometryValid || forced.Hits != 0) return;
         foreach (var hazard in q.Snapshot.Hazards)
         {
-            if (hazard.Activation == DateTime.MaxValue || EncounterHazardRules.Clearance(hazard, landing) >= 0) continue;
+            if (hazard.Activation == DateTime.MaxValue || EncounterHazardRules.HasStopClearance(hazard,
+                landing, EncounterHazardRules.Clearance(hazard, landing), landingRadius)) continue;
             var begin = (hazard.Activation - q.Now).TotalSeconds;
             if (hazard.Kind == EncounterHazardKind.Persistent && begin <= motion.End && EncounterHintEvaluator.EndSeconds(hazard, q.Now) > motion.End) return;
             if (begin > motion.End) end = Math.Min(end, begin - TimeEpsilon);
@@ -103,16 +186,25 @@ public sealed partial class EncounterHintPlanner
             Travel = source.Travel, Soft = source.Soft + EncounterScoring.TransitionCost(waiting) + EncounterScoring.TransitionCost(forced),
             Exposure = source.Exposure + waiting.Exposure + forced.Exposure,
             Margin = Math.Max(source.Margin, Math.Max(waiting.ImpactMarginShortfall, forced.ImpactMarginShortfall)),
+            LandingRadius = landingRadius,
+            LandingTravelReserve = next < events.Length ? landingRadius / q.Speed : 0,
+            KnockbackSlack = afterLanding ? Math.Min(source.KnockbackSlack, slack) : source.KnockbackSlack,
         };
-        var key = new LandingState(landing, state.Window, next);
+        state.PositionGoalContact = source.PositionGoalContact ||
+            q.ContactsPositionGoal(landing, state.Arrival, state.Arrival) ||
+            PositionGoalAfterWait(q, source, at, receiptUntil);
+        var key = new LandingState(landing, state.Window, next, state.PositionGoalContact, landingRadius);
         if (_landings.TryGetValue(key, out var previous))
         {
             var existing = _states[previous];
-            if (existing.Soft < state.Soft || existing.Soft == state.Soft && existing.Travel <= state.Travel) return;
+            var quality = _preferKnockbackSlack ? existing.Exposure.CompareTo(state.Exposure) : 0;
+            if (_preferKnockbackSlack && quality == 0) quality = state.KnockbackSlack.CompareTo(existing.KnockbackSlack);
+            if (quality < 0 || quality == 0 &&
+                (existing.Soft < state.Soft || existing.Soft == state.Soft && existing.Travel <= state.Travel)) return;
         }
         var id = _states.Count;
         _landings[key] = id;
         _states.Add(state);
-        EnqueueInterval(q, id);
+        EnqueueInterval(id);
     }
 }

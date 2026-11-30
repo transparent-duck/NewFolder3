@@ -12,7 +12,8 @@ internal readonly record struct FloorMapKey(uint Dungeon, int Set, uint Territor
     internal static unsafe FloorMapKey? For(InstanceContentDeepDungeon* dd)
     {
         var kind = DeepDungeonFloorClassifier.Classify(dd->DeepDungeonId, dd->Floor);
-        if (kind == DeepDungeonFloorKind.Boss) return null;
+        if (kind == DeepDungeonFloorKind.Boss)
+            return dd->DeepDungeonId == 4 ? new(4, (dd->Floor - 1) / 10 + 1, Service.ClientState.TerritoryType, 3) : null;
         int layout = kind switch
         {
             DeepDungeonFloorKind.Result => 4,
@@ -53,6 +54,12 @@ internal sealed class FloorMap
     internal static FloorMap? Get(FloorMapKey key, byte floor = 0)
     {
         Failed = false;
+        // The client can expose the floor before its room bank is initialized.
+        if (key.Layout < 0)
+        {
+            Error = "等待客戶端提供樓層版型…";
+            return null;
+        }
         if (key == cachedKey)
         {
             Error = "";
@@ -64,7 +71,7 @@ internal sealed class FloorMap
             Failed = true;
             return null;
         }
-        var live = FloorMapSource.ActiveLive;
+        var live = key.Layout == 3 && key.Dungeon == 4 ? null : FloorMapSource.ActiveLive;
         if (live != null && !live.Ensure(key, floor))
         {
             Error = live.Status;
@@ -80,10 +87,15 @@ internal sealed class FloorMap
         Error = "";
         try
         {
-            using var source = live == null ? FloorMapSource.OpenBuiltIn(key) : File.OpenRead(live.MapPath(key));
-            using var stream = new GZipStream(source, CompressionMode.Decompress);
-            using var reader = new BinaryReader(stream);
-            cached = new FloorMap(key, reader, live == null ? "built-in" : "client-layout:vnav");
+            if (key is { Dungeon: 4, Layout: 3 })
+                cached = new FloorMap(key);
+            else
+            {
+                using var source = live == null ? FloorMapSource.OpenBuiltIn(key) : File.OpenRead(live.MapPath(key));
+                using var stream = new GZipStream(source, CompressionMode.Decompress);
+                using var reader = new BinaryReader(stream);
+                cached = new FloorMap(key, reader, live == null ? "built-in" : "client-layout:vnav");
+            }
             cachedKey = key;
             failedKey = null;
             return cached;
@@ -127,6 +139,20 @@ internal sealed class FloorMap
         var status = $"地宮 {key.Dungeon}、第 {key.Set} 組、區域 {key.Territory}、版型 {key.Layout}：{detail}";
         if (key != failedKey || status != failedReadError) Service.Log.Error(status);
         Error = status;
+    }
+
+    private FloorMap(FloorMapKey key)
+    {
+        Key = key;
+        var bitmap = MasterPlayer.MechanicRuntime.EncounterCatalog.ReadBossFloor(key.Set, key.Territory);
+        Width = bitmap.Width;
+        Height = bitmap.Height;
+        Origin = new(bitmap.Origin.X, 0, bitmap.Origin.Y);
+        PixelSize = SourcePixelSize = bitmap.PixelSize;
+        RowBytes = ((Width + 31) / 32) * 4;
+        Bits = bitmap.Blocked.ToArray();
+        Doors = [];
+        Source = "built-in";
     }
 
     private FloorMap(FloorMapKey key, BinaryReader reader, string source)
@@ -177,28 +203,6 @@ internal sealed class FloorMap
         SourcePixelSize = PixelSize;
         float bakedRadius = FloorTerrainProfile.BakedBodyRadius;
         int border = Clearance.WholeCellBorder(PixelSize, bakedRadius);
-        for (int i = 0; i < border; ++i) Bits = WholeCellObstacles(Bits, RowBytes, Height);
-    }
-
-    private static byte[] WholeCellObstacles(byte[] centers, int stride, int height)
-    {
-        // FSD admits every point in a free cell. Dilate by the caller's border
-        // to cover cell extent, follower tolerance and any unbaked body radius.
-        // Do this once per loaded base map, before current-floor door overlays.
-        var result = new byte[centers.Length];
-        Array.Fill(result, (byte)0xff);
-        for (int y = 1; y < height - 1; ++y)
-            for (int x = 0; x < stride; ++x)
-            {
-                int i = y * stride + x;
-                int column = centers[i - stride] | centers[i] | centers[i + stride];
-                int before = x == 0 ? 0xff :
-                    centers[i - stride - 1] | centers[i - 1] | centers[i + stride - 1];
-                int after = x + 1 == stride ? 0xff :
-                    centers[i - stride + 1] | centers[i + 1] | centers[i + stride + 1];
-                result[i] = (byte)(column | (column << 1) | (column >> 1)
-                    | ((before & 1) << 7) | ((after & 0x80) >> 7));
-            }
-        return result;
+        for (int i = 0; i < border; ++i) Bits = NavigationClearance.ExpandBlockedCells(Bits, RowBytes, Height);
     }
 }

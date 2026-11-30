@@ -1,6 +1,6 @@
 using System;
 using System.Numerics;
-using BossMod;
+using DeepDungeon.MechanicGeometry;
 
 namespace MasterPlayer.MechanicRuntime;
 
@@ -15,6 +15,8 @@ public static class EncounterHintEvaluator
             return "invalid-hint-arena";
         foreach (var zone in snapshot.Hazards)
             if (zone.Shape == null || zone.ExpiresAt is { } end && end < zone.Activation) return "invalid-hint-shape";
+            else if (zone.BlocksTerrain && (zone.Kind != EncounterHazardKind.Persistent || zone.Shape is not SDCircle))
+                return "invalid-timed-terrain";
         foreach (var chase in snapshot.ChasingHazards)
             if (!double.IsFinite(chase.Interval) || chase.Interval <= 0 || chase.Remaining is < 0 or > 64
                 || !float.IsFinite(chase.Radius) || chase.Radius < 0

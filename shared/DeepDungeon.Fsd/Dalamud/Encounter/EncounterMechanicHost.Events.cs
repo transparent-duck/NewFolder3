@@ -41,7 +41,7 @@ public sealed partial class EncounterMechanicHost
     internal unsafe void OnRawActionEffectReceiving(uint actorId, Character* casterPtr, Vector3* targetPos,
         ActionEffectHandler.Header* header, ActionEffectHandler.TargetEffects* effects, GameObjectId* targetEntityIds)
     {
-        if (_feed == null || header == null) return;
+        if (_context == null || header == null) return;
         var now = DateTime.UtcNow;
         Vector2? feet = Service.LocalPlayer is { } player ? new(player.Position.X, player.Position.Z) : null;
         if (_effectReceipts.Count >= 128) _effectReceipts.Clear();
@@ -51,7 +51,7 @@ public sealed partial class EncounterMechanicHost
         ActionEffectHandler.Header* header, ActionEffectHandler.TargetEffects* effects,
         GameObjectId* targetEntityIds)
     {
-        if (_feed == null || header == null)
+        if (_context == null || header == null)
             return;
         try
         {
@@ -82,10 +82,10 @@ public sealed partial class EncounterMechanicHost
             foreach (var target in targets)
                 if (target.Id == localId)
                     foreach (var raw in target.RawEffects)
-                        if ((byte)raw == 31) { localKnockback = true; break; }
+                        if ((byte)raw is 31 or 32 or 33) { localKnockback = true; break; }
             var timeline = firstSeen || localKnockback ? MechanicTimelineReader.Capture(casterPtr, actorId,
                 header->ActionId, header->GlobalSequence, DateTime.UtcNow) : null;
-            _feed.Enqueue(new MechanicEventActionEffect(
+            _eventBuffer.Add(new MechanicEventActionEffect(
                 SanitizeId(actorId), header->ActionType, header->ActionId,
                 SanitizeId(mainTarget), header->AnimationLock,
                 targetPos != null ? *targetPos : Vector3.Zero,
@@ -115,12 +115,12 @@ public sealed partial class EncounterMechanicHost
 
     private void ApplyActorControl(NativeEncounterEvents.ActorControlObservation observation)
     {
-        var feed = _feed;
+        var feed = _context;
         var source = SanitizeId(observation.ActorId);
-        var category = (BossMod.Network.ServerIPC.ActorControlCategory)observation.Category;
-        if (feed != null && category == BossMod.Network.ServerIPC.ActorControlCategory.DirectorUpdate)
+        var category = (EncounterControlCategory)observation.Category;
+        if (feed != null && category == EncounterControlCategory.DirectorUpdate)
         {
-            feed.Enqueue(new MechanicEventDirectorUpdate(observation.Param1, observation.Param2,
+            _eventBuffer.Add(new MechanicEventDirectorUpdate(observation.Param1, observation.Param2,
                 observation.Param3, observation.Param4, observation.Param5, observation.Param6));
             return;
         }
@@ -128,18 +128,30 @@ public sealed partial class EncounterMechanicHost
             return;
         switch (category)
         {
-            case BossMod.Network.ServerIPC.ActorControlCategory.EObjAnimation:
-                feed.Enqueue(new MechanicEventEObjAnimation(source, (ushort)observation.Param1, (ushort)observation.Param2));
+            case EncounterControlCategory.CancelCast:
+                _eventBuffer.Add(new EncounterCastCancelled(source, observation.Param3));
                 break;
-            case BossMod.Network.ServerIPC.ActorControlCategory.EObjSetState:
-                feed.Enqueue(new MechanicEventEObjSetState(source, (ushort)observation.Param1));
+            case EncounterControlCategory.EObjAnimation:
+                _eventBuffer.Add(new MechanicEventEObjAnimation(source, (ushort)observation.Param1, (ushort)observation.Param2));
                 break;
-            case BossMod.Network.ServerIPC.ActorControlCategory.TargetIcon:
-                feed.Enqueue(new MechanicEventIcon(observation.Param1,
+            case EncounterControlCategory.EObjSetState:
+                _eventBuffer.Add(new MechanicEventEObjSetState(source, (ushort)observation.Param1));
+                break;
+            case EncounterControlCategory.Tether:
+                _eventBuffer.Add(new MechanicEventTether(source, observation.Param2, SanitizeId(observation.Param3)));
+                break;
+            case EncounterControlCategory.TetherCancel:
+                _eventBuffer.Add(new MechanicEventTetherCancel(source));
+                break;
+            case EncounterControlCategory.TargetVFX:
+                _eventBuffer.Add(new MechanicEventVfx(observation.Param1, SanitizeId(observation.Param2), source));
+                break;
+            case EncounterControlCategory.TargetIcon:
+                _eventBuffer.Add(new MechanicEventIcon(observation.Param1,
                     SanitizeId(observation.Param2), source));
                 break;
-            case BossMod.Network.ServerIPC.ActorControlCategory.PlayActionTimeline:
-                feed.Enqueue(new MechanicEventPlayActionTimeline(source,
+            case EncounterControlCategory.PlayActionTimeline:
+                _eventBuffer.Add(new MechanicEventPlayActionTimeline(source,
                     (ushort)observation.Param1));
                 break;
         }

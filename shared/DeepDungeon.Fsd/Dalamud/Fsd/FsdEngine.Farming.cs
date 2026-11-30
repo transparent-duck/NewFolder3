@@ -190,6 +190,18 @@ internal partial class FsdEngine
 
     public FsdControlResult StartSelectedFarming(FsdStartRequest request)
     {
+        if (Service.ClientState.TerritoryType == MasterPlayer.MechanicRuntime.EncounterCatalog.StandalonePt99Territory)
+        {
+            if (request.StopAfterFloor.HasValue || request.DiagnosticStartFloor.HasValue || request.ResumeSlot.HasValue ||
+                request.Scenario == FsdStartScenario.ControlledSurvey)
+                return new(false, "單 99 王戰沒有十層組起點或存檔槽位。");
+            if (_dutyState is not { IsInDuty: true, IsTransitioning: false, DungeonId: 4, Floor: 99, PassageOpen: false } ||
+                Service.LocalPlayer is not { IsDead: false })
+                return new(false, "等待已載入且尚未結束的單 99 王戰。");
+            if (!TryStartOutsideDutyFsd(() => new StandalonePt99Scenario(), 1, false, null, out var standaloneError))
+                return new(false, standaloneError);
+            return new(true, Scenario: StandalonePt99Scenario.Title);
+        }
         var settings = _configuration.Farming;
         uint dungeonId = settings.DungeonId is 1 or 2 ? settings.DungeonId : 4u;
         bool pt = dungeonId == 4;

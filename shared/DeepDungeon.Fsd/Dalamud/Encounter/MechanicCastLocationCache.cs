@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Numerics;
 using System.Threading;
 using Dalamud.Hooking;
+using MasterPlayer.MechanicRuntime;
 using FFXIVClientStructs.FFXIV.Client.Game.Network;
 using FFXIVClientStructs.FFXIV.Client.Network;
 
@@ -26,8 +27,11 @@ internal sealed unsafe class MechanicCastLocationCache : IDisposable
     private long _faults, _reportedFaults;
     public string? Failure { get; private set; }
 
-    public MechanicCastLocationCache()
+    private readonly EncounterEventBuffer _events;
+
+    public MechanicCastLocationCache(EncounterEventBuffer events)
     {
+        _events = events;
         try
         {
             var address = (nint)PacketDispatcher.MemberFunctionPointers.HandleActorCastPacket;
@@ -57,9 +61,13 @@ internal sealed unsafe class MechanicCastLocationCache : IDisposable
             }
             reserved = true;
             var p = packet->PositionInt;
+            var position = new Vector3(Coordinate(p[0]), Coordinate(p[1]), Coordinate(p[2]));
+            var rotation = packet->RotationInt * (MathF.Tau / 65535) - MathF.PI;
+            var now = DateTime.UtcNow;
             _pending.Enqueue(new(entityId, packet->ActionId, packet->SpellId, packet->ActionType,
-                new(Coordinate(p[0]), Coordinate(p[1]), Coordinate(p[2])),
-                packet->RotationInt * (MathF.Tau / 65535) - MathF.PI, DateTime.UtcNow, packet->CastTime));
+                position, rotation, now, packet->CastTime));
+            _events.Add(new EncounterCastStarted(entityId, new(packet->ActionId, packet->ActionType == 1,
+                packet->TargetEntityId, rotation, position, packet->CastTime, packet->Interruptible)) { ObservedAt = now });
             reserved = false;
         }
         catch

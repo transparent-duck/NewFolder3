@@ -1,4 +1,4 @@
-using BossMod;
+using DeepDungeon.MechanicGeometry;
 using DeepDungeon.MechanicPlanning;
 
 namespace MasterPlayer.MechanicRuntime;
@@ -23,6 +23,7 @@ public sealed partial record EncounterResidenceHazard(ShapeDistance UnsafeRegion
     internal double TargetContactSlack => Math.Max(0, (ReentrySeconds - SafetyMarginSeconds - ImmunityGrantSeconds - ResetDwellSeconds) / 4);
 
     internal override DateTime? ResolutionAt => RequiresImmunityAt;
+    internal override DateTime? ConfirmedContactUntil => WindImmune ? RequiresImmunityAt : null;
     internal override DateTime Deadline => InitialDeadline;
     internal override bool Valid => UnsafeRegion != null && double.IsFinite(ReentrySeconds) && ReentrySeconds > 0;
 

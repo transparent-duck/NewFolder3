@@ -26,7 +26,7 @@ internal partial class FsdEngine
         {
             hintSuppression |= !snapshot.BossDead && hints.HoldFire;
             if (_ddHost?.FloorController.UsesEncounterCoordination == true)
-                hintSuppression |= hints.ForceCancelCast || hints.Mode == BossMod.AIHints.SpecialMode.Pyretic && hints.ModeActive(DateTime.UtcNow);
+                hintSuppression |= hints.ForceCancelCast || hints.Mode == MasterPlayer.MechanicRuntime.EncounterMovementMode.Pyretic && hints.ModeActive(DateTime.UtcNow);
         }
         _rotationControl.Update(IsRunActive, mode, _currentDeepDungeonState,
             inCombat, _configuration.Rotation, hintSuppression,

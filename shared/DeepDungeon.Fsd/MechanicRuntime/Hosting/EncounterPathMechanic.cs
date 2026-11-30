@@ -1,4 +1,4 @@
-using BossMod;
+using DeepDungeon.MechanicGeometry;
 using DeepDungeon.MechanicPlanning;
 
 namespace MasterPlayer.MechanicRuntime;
@@ -12,6 +12,8 @@ public abstract record EncounterPathMechanic
     internal abstract bool Valid { get; }
     internal abstract DateTime Deadline { get; }
     internal abstract DateTime? ResolutionAt { get; }
+    internal virtual DateTime? ConfirmedContactUntil => null;
+
     internal abstract double RequiredHorizon(DateTime now);
     internal abstract bool Initialize(ref MechanicBranchState branch, Vector2 position, DateTime now, double start);
     internal abstract MechanicTransition Advance(ref MechanicBranchState branch, Vector2 from, Vector2 to, double start, double end);

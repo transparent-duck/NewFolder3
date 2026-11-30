@@ -6,13 +6,16 @@ public enum FsdRotationState { Unavailable, Unknown, Off, On }
 
 public sealed class FsdRotationSettings
 {
+    private const int RemovedBuiltInProvider = 6;
+
     public FsdRotationProvider Provider { get; set; } = FsdRotationProvider.Custom;
     public string CustomEnableCommand { get; set; } = string.Empty;
     public string CustomDisableCommand { get; set; } = string.Empty;
 
     public void NormalizeProvider()
     {
-        if (!Enum.IsDefined(Provider)) Provider = FsdRotationProvider.Custom;
+        // Leave the retired selection invalid until the user chooses another provider.
+        if ((int)Provider != RemovedBuiltInProvider && !Enum.IsDefined(Provider)) Provider = FsdRotationProvider.Custom;
     }
 
     public bool TryValidate(out string error)

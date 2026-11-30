@@ -8,7 +8,6 @@ using DeepDungeon.Fsd.Dalamud.GameState;
 using DeepDungeon.Fsd.Dalamud.Map;
 using DeepDungeon.Fsd.Dalamud.Runtime;
 using DeepDungeon.Fsd.Dalamud.Runtime.Floor;
-using DeepDungeon.Fsd.Dalamud.Runtime.Navigation;
 using FFXIVClientStructs.FFXIV.Client.Game.InstanceContent;
 using MasterPlayer.MechanicRuntime;
 
@@ -1246,13 +1245,12 @@ internal sealed class ObjectiveSiteDriver : IDisposable
     private void ExcludeFailedWork(List<ObjectiveSite> sites, Vector3 player)
     {
         if (_failedWorkKeys.Count == 0) return;
-        float offset = CombatPositionNavigation.CurrentYOffset;
         sites.RemoveAll(site =>
         {
             var key = SiteKey(site);
             if (!_failedWorkKeys.TryGetValue(key, out var failure)) return false;
             if (failure.Exhaustion is not { } exhausted ||
-                exhausted.AppliesTo(_navigationMap, player, site.Position, offset))
+                exhausted.AppliesTo(_navigationMap, player, site.Position, offset: 0f))
                 return true;
             _failedWorkKeys.Remove(key);
             return false;

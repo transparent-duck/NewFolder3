@@ -1,3 +1,4 @@
+using DeepDungeon.MechanicGeometry;
 using DeepDungeon.MechanicPlanning;
 using System.Threading;
 
@@ -7,9 +8,8 @@ public sealed partial class EncounterHintPlanner
 {
     private DateTime _planningEpoch;
     private EncounterRoute? _deliveredRoute;
-    private ReusePlanner<EncounterForecastState>? _sharedPlanner;
-    private AutomaticPlanner<EncounterForecastState>? _automatic;
-    private IntervalSolver? _intervalSolver;
+    private PositionGoal? _plannedGoal;
+    private IResearchPlanner<EncounterForecastState>? _forwardSearch;
     private readonly EncounterPlannerMethod _method;
     private readonly int _searchBudget, _searchRounds, _seed;
     public EncounterHintPlanner(EncounterPlannerMethod method = EncounterPlannerMethod.Auto,
@@ -23,100 +23,178 @@ public sealed partial class EncounterHintPlanner
     public int SearchExtensions { get; private set; }
     public string? SearchExit { get; private set; }
 
+    private static bool ExcludedByImpact(KnockbackPrediction prediction, EncounterPlanningSnapshot snapshot)
+    {
+        if (prediction.Source.Shape is not AOEShapeCircle footprint) return false;
+        foreach (var hazard in snapshot.Hazards)
+            if (hazard.Kind == EncounterHazardKind.Impact && hazard.Activation == prediction.Source.Activation &&
+                hazard.Shape is SDCircle impact && impact.Center == prediction.Source.Origin && impact.Radius >= footprint.Radius)
+                return true;
+        return false;
+    }
+
     private void ResetForward()
     {
-        _sharedPlanner = null; _automatic = null; _intervalSolver = null;
+        _forwardSearch = null;
         _deliveredRoute = null;
+        _plannedGoal = null;
         _planningEpoch = default; Solver = Work = "none";
     }
 
     private EncounterRoute PlanAutomatic(EncounterRouteRequest request, CancellationToken token)
     {
-        if (_sharedPlanner == null)
+        if (_plannedGoal != request.Snapshot.PositionGoal)
         {
-            _planningEpoch = request.Now;
-            _intervalSolver = new(this);
-            _automatic = new(_intervalSolver, new EncounterEventSearch(Math.Max(1, _searchBudget) * Math.Max(1, _searchRounds)),
-                _method.ToString().ToLowerInvariant(), CreateOverride());
-            _sharedPlanner = new(_automatic);
+            ResetForward();
+            _plannedGoal = request.Snapshot.PositionGoal;
+            request = request with { Continuation = null };
         }
+        if (_planningEpoch == default) _planningEpoch = request.Now;
         var start = (request.Now - _planningEpoch).TotalSeconds;
         var history = EncounterSimulation.NeedsHistory(request.Snapshot);
-        Solver = _automatic!.SelectName(history);
+        Solver = _method == EncounterPlannerMethod.Auto ? history ? "forward" : "sipp" : _method.ToString().ToLowerInvariant();
         request = request with { IntervalTiming = Solver == "sipp" };
         var problem = new EncounterForwardProblem(request, start, _routeHorizon, token);
         _routeHorizon = _planningHorizon = problem.End - start;
-        if ((request.Continuation ?? _deliveredRoute) is { Kind: EncounterRouteKind.Ready } previous
-            && previous.EncounterId == request.Snapshot.EncounterId
-            && request.Displacement == null
-            && !previous.Points.Any(p => p.GameDriven && previous.OriginUtc.AddSeconds(p.Seconds) <= request.Now))
+
+        var hold = problem.Evaluate([Vector2.Zero], [problem.End]);
+        SearchEvaluations = 1;
+        if (problem.CanHold(hold))
+            return Finish(Hold(), "hold");
+
+        var previous = request.Continuation ?? _deliveredRoute;
+        if (previous is not { Kind: EncounterRouteKind.Ready } || previous.EncounterId != request.Snapshot.EncounterId)
+            previous = null;
+        var continuation = previous != null ? problem.EvaluateContinuation(previous) : null;
+        if (continuation is { Failures: 0 } safeTail && (problem.CanReuse(default, safeTail) || safeTail.RecoveryPending))
         {
-            if (ReferenceEquals(request.Follower?.Plan, previous) && problem.CanKeep(previous))
-            {
-                Work = "keep";
-                return previous;
-            }
-            var remaining = EncounterRouteProgress.Continue(previous, request.Position, request.Now, request.Speed,
-                request.Continuation != null ? request.ContinuationIndex : 0, request.Observation, request.IntervalTiming);
-            _sharedPlanner.Retain(ToControls(remaining, problem));
+            Work = "keep";
+            return previous!.PredictedHits == 0 ? previous : Retain(previous, safeTail);
         }
-        _intervalSolver!.Recovery = null;
-        var plan = _sharedPlanner.Plan(problem);
-        Work = _sharedPlanner.LastWork;
-        SearchEvaluations = _sharedPlanner.Evaluations;
-        SearchExtensions = _sharedPlanner.SearchDiagnostics?.Extensions ?? 0;
-        SearchExit = _sharedPlanner.SearchDiagnostics?.Exit;
-        // Interval search can exhaust its grid budget on an exposed start.
-        // A short step is still executable and can improve the held/retained
-        // plan. Score its full tail with the same event and geometry model.
-        if (Solver == "sipp" && plan.Assessment is { Failures: > 0 } && request.Snapshot.Hazards.Length > 0)
+
+        if (Solver != "sipp")
         {
-            var previousPlan = plan;
-            var stepEnd = problem.Ends[0];
-            foreach (var direction in Directions)
-            {
-                var walk = Vector2.Normalize(new Vector2(direction.X, direction.Z)) * request.Speed;
-                var controls = new[] { walk, Vector2.Zero };
-                var ends = new[] { stepEnd, problem.End };
-                var score = problem.Evaluate(controls, ends);
-                ++SearchEvaluations;
-                if (score.CompareTo(plan.Assessment.Value) < 0)
-                    plan = new(controls, ends, score);
-            }
-            if (plan.Velocities != previousPlan.Velocities)
-            {
-                _sharedPlanner.Retain(plan);
-                Work = "escape-step";
-            }
+            _forwardSearch ??= CreateOverride() ??
+                new EncounterEventSearch(Math.Max(1, _searchBudget) * Math.Max(1, _searchRounds));
+            var controls = _forwardSearch.Plan(problem);
+            SearchEvaluations += _forwardSearch.Evaluations;
+            var diagnostics = (_forwardSearch as ITreeDiagnostics)?.SearchDiagnostics;
+            SearchExtensions = diagnostics?.Extensions ?? 0;
+            SearchExit = diagnostics?.Exit;
+            var assessment = controls.Assessment ?? problem.Evaluate(controls.Velocities, controls.Ends);
+            if (continuation is { } forwardTail && forwardTail.CompareTo(assessment) <= 0 && forwardTail.CompareTo(hold) <= 0)
+                return Retain(previous!, forwardTail);
+            if (assessment.CompareTo(hold) > 0) return Finish(Hold(), "search-hold");
+            return Finish(FromControls(controls with { Assessment = assessment }), "search");
         }
-        // The chosen candidate already carries its simulation result. Conversion
-        // below integrates walking and the same upstream displacement projection.
-        var assessment = plan.Assessment!.Value;
-        var intervalRoute = Solver == "sipp" && Work == "search" ? _intervalSolver!.LastRoute : null;
-        var points = intervalRoute is { Points.Length: > 1, Complete: true, Assessment: { } graphScore }
-            && graphScore == assessment && !history && request.Snapshot.Hints is not { StackGoals.Length: > 0 }
-            && request.Displacement == null
-            ? intervalRoute.Points : ToPoints(plan, request, start);
-        if (assessment.GeometryFailures != 0)
-            return Route(request, EncounterRouteKind.NoRoute, [], assessment.Failures, (float)assessment.Exposure,
-                _totalExpanded, "auto-invalid-geometry");
-        var complete = !assessment.RecoveryPending;
-        if (Solver == "sipp" && Work == "search" && _intervalSolver!.LastRoute is { Complete: false } prefix)
+
+        if (_intervalBudget.HasValue) _planStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+        EncounterRoute? candidate = null;
+        EncounterRoute? terrainPrefix = null;
+        if (request.Displacement != null)
+            candidate = PlanAfterObservedDisplacement(request, token);
+        else if (Prepare(request, token))
         {
-            complete = false;
-            var covered = prefix.Points[^1].Seconds;
-            points = points.Where(p => p.Seconds <= covered + 1e-6).ToArray();
+            // An impact-covered local knockback has no effect on the zero-hit graph.
+            // The damage-bearing labels use the unfiltered snapshot.
+            var safeRequest = request;
+            if (request.Snapshot.Knockbacks.Any(k => ExcludedByImpact(k, request.Snapshot)))
+                safeRequest = request with { Snapshot = request.Snapshot with { Knockbacks =
+                    request.Snapshot.Knockbacks.Where(k => !ExcludedByImpact(k, request.Snapshot)).ToArray() } };
+            var incumbent = continuation is { } tail && tail.CompareTo(hold) <= 0 ? tail : hold;
+            Action<EncounterRoute>? publish = request.PublishRiskIncumbent == null || request.TimingBoundary.HasValue
+                ? null : PublishRiskRoute;
+            (candidate, terrainPrefix) = PlanIntervals(safeRequest, token, problem, incumbent, publish);
         }
-        var reason = $"auto-{Solver}-{Work}";
-        return Route(request, EncounterRouteKind.Ready, points, assessment.Failures, (float)assessment.Exposure,
-            Solver != "sipp" ? SearchExtensions : _totalExpanded, reason) with
+        if (candidate is { } found && (found.Assessment == null || !found.Complete || history
+            || request.Snapshot.Hints is { StackGoals.Length: > 0 }))
+            candidate = found with { Assessment = problem.EvaluateRoute(found) };
+
+        if (candidate is { Complete: true, Assessment: { Failures: 0, GeometryFailures: 0 } safe }
+            && safe.CompareTo(hold) <= 0)
+            return Finish(candidate, "search", smooth: !history && request.Displacement == null &&
+                request.Snapshot.Hints is not { StackGoals.Length: > 0 });
+
+        var best = candidate?.Assessment is { } graph && graph.CompareTo(hold) <= 0 ? candidate : null;
+        var work = "search-hold";
+        if (best != null) work = best.PredictedHits > 0 ? "min-hit" : "search";
+        best ??= Hold();
+        if (continuation is { } remaining && remaining.CompareTo(best.Assessment!.Value) <= 0)
+            return Retain(previous!, remaining) with { Recovery = Trace(remaining) };
+        if (terrainPrefix is { } prefix && best.Assessment!.Value.GeometryFailures != 0)
         {
-            Recovery = _intervalSolver.Recovery,
-            IntervalTiming = request.IntervalTiming,
-            Complete = complete,
-            CompletionSlack = assessment.CompletionSlack,
-            Assessment = assessment
-        };
+            Work = "terrain-escape-prefix";
+            return prefix;
+        }
+        return Finish(best with { Recovery = Trace(best.Assessment!.Value) }, work);
+
+        RecoveryComparison? Trace(PlanScore score) => request.TraceRecovery ?
+            new(hold.Failures, hold.Exposure, score.Failures, score.Exposure,
+                score.Failures > 0 ? score.FirstViolation : null) : null;
+
+        void PublishRiskRoute(EncounterRoute route)
+        {
+            var score = route.Assessment!.Value;
+            var completed = Finish(route with { Recovery = Trace(score) }, score.Failures > 0 ? "min-hit" : "search");
+            if (completed.Kind == EncounterRouteKind.Ready)
+                request.PublishRiskIncumbent!(completed);
+        }
+
+        EncounterRoute FromControls(ControlPlan controls) =>
+            Route(request, EncounterRouteKind.Ready, ToPoints(controls, request, start, token), 0, 0, 0, "controls")
+                with { Assessment = controls.Assessment };
+
+        EncounterRoute Hold() => FromControls(new([Vector2.Zero], [problem.End], hold));
+
+        EncounterRoute Retain(EncounterRoute route, PlanScore score)
+        {
+            Work = "keep";
+            return route with
+            {
+                Reason = $"auto-{Solver}-keep",
+                Assessment = score,
+                Recovery = null,
+                PredictedHits = score.Failures,
+                Exposure = (float)score.Exposure,
+                Complete = route.Complete && !score.RecoveryPending && !score.PositionGoalPending,
+                CompletionSlack = score.CompletionSlack
+            };
+        }
+
+        EncounterRoute Finish(EncounterRoute route, string work, bool smooth = false)
+        {
+            Work = work;
+            var assessment = route.Assessment!.Value;
+            if (assessment.GeometryFailures != 0)
+                return Route(request, EncounterRouteKind.NoRoute, [], assessment.Failures, (float)assessment.Exposure,
+                    _totalExpanded, "auto-invalid-geometry") with { Complete = false };
+            var receiptStop = request.Snapshot.PositionGoal is { RequiresStatusReceipt: true } &&
+                assessment.Failures == 0 && !assessment.PositionGoalPending ? ReceiptStop(request, route.Points) : -1;
+            route = route with
+            {
+                Reason = $"auto-{Solver}-{work}",
+                PredictedHits = assessment.Failures,
+                Exposure = (float)assessment.Exposure,
+                IntervalTiming = request.IntervalTiming,
+                Complete = route.Complete && !assessment.RecoveryPending && !assessment.PositionGoalPending &&
+                    (request.Snapshot.PositionGoal is not { RequiresStatusReceipt: true } || receiptStop >= 0),
+                ReceiptGoal = receiptStop >= 0 ? request.Snapshot.PositionGoal : null,
+                ReceiptStop = receiptStop,
+                CompletionSlack = assessment.CompletionSlack
+            };
+            return smooth ? TryPullSegments(route, problem) : route;
+        }
+    }
+
+    private static int ReceiptStop(EncounterRouteRequest request, EncounterRoutePoint[] points)
+    {
+        // Bind the verified stationary control to its incoming waypoint.
+        for (var i = 0; i + 1 < points.Length; ++i)
+            if (!points[i + 1].GameDriven && (points[i + 1].CommandVelocity ?? Vector2.Zero) == Vector2.Zero &&
+                points[i].Position == points[i + 1].Position &&
+                request.ContactsPositionGoal(points[i].Position, points[i].Seconds, points[i + 1].Seconds))
+                return i;
+        return -1;
     }
 
     private IResearchPlanner<EncounterForecastState>? CreateOverride() => _method switch
@@ -138,10 +216,10 @@ public sealed partial class EncounterHintPlanner
         }
     }
 
-    private static EncounterRoutePoint[] ToPoints(ControlPlan plan, EncounterRouteRequest request, double time)
+    private static EncounterRoutePoint[] ToPoints(ControlPlan plan, EncounterRouteRequest request, double time, CancellationToken token)
     {
         var origin = time;
-        var simulation = new EncounterSimulation(request, origin, plan.Ends[^1] - origin, CancellationToken.None);
+        var simulation = new EncounterSimulation(request, origin, plan.Ends[^1] - origin, token);
         var state = simulation.CreateState();
         var points = new List<EncounterRoutePoint> { new(request.Position, 0) };
         var knockbacks = request.Snapshot.Knockbacks;
@@ -160,10 +238,11 @@ public sealed partial class EncounterHintPlanner
                 simulation.Advance(state, command, end);
                 if (motion.HasValue)
                 {
-                    if (end >= motion.Value.End - 1e-8 || end >= at - 1e-8)
+                    if (end >= motion.Value.End - 1e-8)
                         points.Add(new(state.P, end - origin) { CommandVelocity = Vector2.Zero, GameDriven = true });
                 }
-                else if (end >= at - 1e-8 || i + 1 == plan.Ends.Length || command != plan.Velocities[i + 1])
+                else if (state.Forced.HasValue || end >= plan.Ends[i] - 1e-8 &&
+                    (i + 1 == plan.Ends.Length || command != plan.Velocities[i + 1]))
                     points.Add(new(state.P, end - origin)
                     {
                         CommandVelocity = command,
@@ -174,78 +253,4 @@ public sealed partial class EncounterHintPlanner
         return points.ToArray();
     }
 
-    private static ControlPlan ToControls(EncounterRoutePoint[] points, PlanningProblem<EncounterForecastState> problem)
-    {
-        var controls = new List<Vector2>(); var ends = new List<double>();
-        for (var i = 1; i < points.Length; ++i)
-        {
-            var dt = points[i].Seconds - points[i - 1].Seconds;
-            if (dt <= 1e-9) continue;
-            var command = points[i].CommandVelocity ?? (points[i].Position - points[i - 1].Position) / (float)dt;
-            controls.Add(ControlMath.Project(command, problem.Speed));
-            ends.Add(problem.StartTime + points[i].Seconds);
-        }
-        if (ends.Count == 0 || ends[^1] < problem.End - 1e-8)
-        { controls.Add(Vector2.Zero); ends.Add(problem.End); }
-        return new(controls.ToArray(), ends.ToArray());
-    }
-
-    private sealed class IntervalSolver(EncounterHintPlanner owner) : IResearchPlanner<EncounterForecastState>
-    {
-        public RecoveryComparison? Recovery { get; set; }
-        public EncounterRoute? LastRoute { get; private set; }
-        public int Evaluations { get; private set; }
-        public double LastCost { get; private set; }
-        public ControlPlan Plan(PlanningProblem<EncounterForecastState> problem)
-        {
-            var q = ((EncounterForwardProblem)problem).Request;
-            // The 15ms allowance covers geometry, interval search and recovery.
-            // Model construction and retained-candidate evaluation precede it.
-            owner._planStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-            LastRoute = null;
-            if (q.Displacement != null)
-                LastRoute = owner.PlanAfterObservedDisplacement(q);
-            else if (owner.Prepare(q))
-            {
-                LastRoute = owner.PlanIntervals(q, CancellationToken.None);
-                // A short prefix can still end inside a resolving hazard. Compare
-                // its executable tail against escape routes on the original map.
-                if (LastRoute is { Complete: false } prefix)
-                {
-                    var controls = ToControls(prefix.Points, problem);
-                    LastRoute = prefix with { Assessment = problem.Evaluate(controls.Velocities, controls.Ends) };
-                }
-                if (LastRoute == null || LastRoute.Assessment is { Failures: > 0 })
-                {
-                    var escape = owner.PlanRecoveryIntervals(q, CancellationToken.None);
-                    if (q.TraceRecovery)
-                    {
-                        var hold = problem.Evaluate([Vector2.Zero], [problem.End]);
-                        var candidate = escape?.Assessment;
-                        Recovery = new(hold.Failures, hold.Exposure, candidate?.Failures,
-                            candidate?.Exposure, candidate is { Failures: > 0 } hit ? hit.FirstViolation : null);
-                    }
-                    if (escape?.Assessment is { } score && (LastRoute?.Assessment is not { } old || score.CompareTo(old) < 0))
-                        LastRoute = escape;
-                }
-            }
-            LastRoute ??= Route(q, EncounterRouteKind.NoRoute, [], 0, 0, owner._totalExpanded, "hint-budget-no-route");
-            var points = LastRoute.Points;
-            if (points.Length < 2)
-            {
-                var hold = new ControlPlan([Vector2.Zero], [problem.End]);
-                var score = problem.Evaluate(hold.Velocities, hold.Ends);
-                LastCost = score.Display; Evaluations = 1;
-                return hold with { Assessment = score };
-            }
-            var result = ToControls(points, problem);
-            // Static SIPP accumulates the common score during its edge queries.
-            // A forced research override with history still needs that model's evolution.
-            var assessment = !problem.RequiresHistory && q.Snapshot.Hints is not { StackGoals.Length: > 0 }
-                && LastRoute.Assessment is { } scored ? scored
-                : problem.Evaluate(result.Velocities, result.Ends);
-            LastCost = assessment.Display; Evaluations = 1;
-            return result with { Assessment = assessment };
-        }
-    }
 }

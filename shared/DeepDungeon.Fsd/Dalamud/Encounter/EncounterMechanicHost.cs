@@ -6,7 +6,7 @@ using MasterPlayer.MechanicRuntime;
 namespace DeepDungeon.Fsd.Dalamud.Encounter;
 
 /// <summary>
-/// Dalamud host for the vendored mechanic runtime (AR-4.2/AR-4.4.a).
+/// Dalamud host for the native encounter runtime.
 /// Feeds the world, runs modules, and publishes shared hints and drawings.
 /// Movement remains owned by the coordinator's navigation surface.
 /// </summary>
@@ -18,21 +18,22 @@ public sealed partial class EncounterMechanicHost : IEncounterSource, IDisposabl
         pluginInterface.Create<Service>(Array.Empty<object>());
     }
 
-    private MechanicSession? _session;
-    private MechanicWorldFeed? _feed;
-    private BossMod.AIHintsBuilder? _hintsBuilder;
-    private readonly BossMod.AIHints _aiHints = new();
-    private DateTime _nextHintsRebuildUtc = DateTime.MinValue;
-    private static readonly TimeSpan HintsRebuildInterval = TimeSpan.FromMilliseconds(100);
-    private BossMod.BossModule? _hintModule;
-    private bool _hasBossHints;
-    private ushort _hintTerritory;
+    private MechanicExecutionController? _execution;
+    private EncounterContext? _context;
+    private DateTime _nextPublication;
+    private MechanicPendingDisplacement[] _publishedPendingDisplacements = [];
+    private NativeDisplacementObservation? _publishedNativeDisplacement;
+    private DateTime _lastObservation;
+    private DateTime _hintsCapturedAt;
+    private bool _lastActive;
+    private (ushort Territory, ulong Player, ulong Boss) _lastIdentity;
+    private readonly EncounterActorObservations _actorObservations = new();
+    private EncounterPlanningSnapshot? _encounterSnapshot, _localHazards;
+    private readonly EncounterDrawing _drawing = new();
     private MechanicCastLocationCache? _castLocations;
     private MechanicMapEffectCapture? _mapEffects;
     private bool _initFailed, _disposed;
-    private string? _lastLoggedError;
     private string? _lastHostError;
-    private ulong _lastActiveModuleInstance;
     private string? _eventFailure;
     private ushort _healthTerritory = ushort.MaxValue;
     private (uint Dungeon, byte Floor) _healthFloor;
@@ -41,24 +42,23 @@ public sealed partial class EncounterMechanicHost : IEncounterSource, IDisposabl
     public string? LastError { get; private set; }
     public string? ActiveModuleName { get; private set; }
     public int LastActorCount { get; private set; }
-    public int LastDrawCommandCount { get; private set; }
-    public IReadOnlyList<MechanicDrawCommand> LastDrawCommands { get; private set; } = [];
+    private IReadOnlyList<MechanicDrawCommand>? _drawCommands;
+    public int LastDrawCommandCount => LastDrawCommands.Count;
+    public IReadOnlyList<MechanicDrawCommand> LastDrawCommands => _drawCommands ??= _drawing.Capture(_encounterSnapshot);
+
+    private readonly EncounterEventBuffer _eventBuffer = new();
 
     private void EnsureSession()
     {
-        if (_session != null || _initFailed)
+        if (_context != null || _initFailed)
             return;
         try
         {
-            MechanicRuntimeEnvironment.Initialize(Service.DataManager.GameData, Service.Log);
+            MechanicRuntimeEnvironment.Initialize(Service.DataManager.GameData);
             _events = new NativeEncounterEvents(this);
-            BossMod.BossModuleManager.Config.MinMaturity = BossMod.BossModuleInfo.Maturity.WIP;
-            BossMod.ZoneModuleManager.Config.MinMaturity = BossMod.BossModuleInfo.Maturity.WIP;
-            _session = new MechanicSession(ResolveGameVersion());
-            _feed = new MechanicWorldFeed(_session);
-            _castLocations = new MechanicCastLocationCache();
-            _hintsBuilder = new BossMod.AIHintsBuilder(_session.World, _session.BossModules, _session.ZoneModules, null);
-            _mapEffects = new MechanicMapEffectCapture();
+            _context = new EncounterContext();
+            _castLocations = new MechanicCastLocationCache(_eventBuffer);
+            _mapEffects = new MechanicMapEffectCapture(_eventBuffer);
             Service.Log.Info("[Encounter] mechanic host initialized");
         }
         catch (Exception ex)
@@ -76,7 +76,7 @@ public sealed partial class EncounterMechanicHost : IEncounterSource, IDisposabl
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         EnsureSession();
-        if (_initFailed || _session == null || _feed == null)
+        if (_initFailed || _context == null)
             return;
         try
         {
@@ -90,12 +90,12 @@ public sealed partial class EncounterMechanicHost : IEncounterSource, IDisposabl
             }
             var floor = ReadStableDeepDungeonFloor();
             if (floor.Floor != 0 && _healthFloor.Floor != 0 && floor != _healthFloor &&
-                (_eventFailure != null || _castLocations?.Failure != null || _mapEffects?.Failure != null))
+                (_eventFailure != null || _castLocations?.Failure != null || _eventBuffer.Faulted))
             {
                 Service.Log.Information($"[Encounter] Rebuilding faulted input session on floor {_healthFloor.Floor} -> {floor.Floor}.");
                 Reset();
                 EnsureSession();
-                if (_initFailed || _session == null || _feed == null) return;
+                if (_initFailed || _context == null) return;
                 _healthTerritory = territory;
             }
             if (floor.Floor != 0) _healthFloor = floor;
@@ -104,31 +104,43 @@ public sealed partial class EncounterMechanicHost : IEncounterSource, IDisposabl
             if (_eventFailure != null) throw new InvalidOperationException(_eventFailure);
             _castLocations?.BeginFrame((ushort)Service.ClientState.TerritoryType, now, Service.LocalPlayer != null);
             if (_castLocations?.Failure is { } castFailure) throw new InvalidOperationException(castFailure);
-            var frame = MechanicWorldSampler.Capture(_castLocations, now, _session.Displacements);
-            _session.BeginFrame(now);
-            _feed.ApplyFrame(frame);
-            _mapEffects?.Drain(_feed, frame.Territory, Service.LocalPlayer != null);
-            if (_mapEffects?.Failure is { } mapFailure) throw new InvalidOperationException(mapFailure);
-            if (_feed.Flush() != 0) _nextHintsRebuildUtc = DateTime.MinValue;
-            _session.Update();
-            UpdateZoneModuleCapture();
-            UpdateForbiddenZones();
-            UpdateExecutionRestrictions();
+            var frame = MechanicWorldSampler.Capture(_castLocations, now, _context.Displacements, _eventBuffer);
+            frame = frame with { Events = _actorObservations.Append(frame, frame.Events) };
+            _context.Update(frame);
+            _lastObservation = now;
+            var identity = (territory, frame.LocalPlayerId, _context.BossId);
+            if (frame.Events.Length != 0 || identity != _lastIdentity || _lastActive != _context.Active || now >= _nextPublication ||
+                !frame.PendingDisplacements.AsSpan().SequenceEqual(_publishedPendingDisplacements) ||
+                !NativeDisplacementObservation.SameMotion(_publishedNativeDisplacement, frame.Displacement))
+            {
+                _lastIdentity = identity;
+                _lastActive = _context.Active;
+                _publishedPendingDisplacements = frame.PendingDisplacements;
+                _publishedNativeDisplacement = frame.Displacement;
+                _nextPublication = now.AddMilliseconds(100);
+                _hintsCapturedAt = now;
+                _encounterSnapshot = _context.Capture();
+                _localHazards = _context.CaptureOrdinary();
+                ActiveModuleName = _encounterSnapshot?.Hints?.ModuleName;
+                ActiveZoneModuleName = _context.OrdinaryActive ? "DeepDungeonFloorEncounter" : null;
+                LastBossForbiddenZoneCount = _encounterSnapshot?.Hazards.Length ?? 0;
+                LastForbiddenZoneCount = LastBossForbiddenZoneCount + (_localHazards?.Hazards.Length ?? 0);
+                _drawCommands = null;
+            }
+            _execution ??= new(this);
+            _execution.Update(_context.Restrictions(_encounterSnapshot?.Hints ?? _localHazards?.Hints), now);
             IsAvailable = true;
             LastError = null;
             _lastHostError = null;
             LastActorCount = frame.Actors.Length;
-            LogZoneAndModuleState(frame);
-            UpdateDrawCapture();
         }
         catch (Exception ex)
         {
-            ResetPlanningSnapshot();
-            _aiHints.Clear();
+            ClearPublication();
             _execution?.Update(ExecutionRestrictions.None, DateTime.UtcNow);
             _localHazards = null;
             LastForbiddenZoneCount = LastBossForbiddenZoneCount = 0;
-            _nextHintsRebuildUtc = DateTime.MinValue;
+            _nextPublication = default;
             LastError = ex.Message;
             IsAvailable = false;
             if (ex.Message != _lastHostError)
@@ -152,150 +164,27 @@ public sealed partial class EncounterMechanicHost : IEncounterSource, IDisposabl
     public int LastForbiddenZoneCount { get; private set; }
     public int LastBossForbiddenZoneCount { get; private set; }
 
-    /// <summary>Internal replacement for the BMR ForbiddenZonesCount IPC:
-    /// count of forbidden zones from the active zone module's AIHints.</summary>
-    public int MobForbiddenZoneCount => LastForbiddenZoneCount;
-
-    /// <summary>All forbidden zones the runtime currently wants the player out of
-    /// (zone module + boss module).</summary>
+    public int MobForbiddenZoneCount => _localHazards?.Hazards.Length ?? 0;
     public int TotalForbiddenZoneCount => LastForbiddenZoneCount;
-
-    private EncounterPlanningSnapshot? _localHazards;
-    private DateTime _hintsCapturedAt;
-
-    public EncounterPlanningSnapshot? GetLocalHazards()
-    {
-        if (_localHazards != null) return _localHazards;
-        if (_aiHints.ForbiddenZones.Count == 0 || _session?.World.Party.Player() is not { } player)
-            return null;
-        return _localHazards = EncounterPlanningSnapshot.CaptureLocalHazards(
-            _hintTerritory, _hintsCapturedAt, player.Position, _aiHints);
-    }
-
-    private ulong _lastActiveZoneModuleInstance;
-
-    private ushort _lastLoggedTerritory = ushort.MaxValue;
-    private int _lastLoggedLoadedCount = -1;
-    private int _lastLoggedActorCount = -1;
-    private DateTime _nextActorDiag;
-
-    private void LogZoneAndModuleState(MechanicWorldFrame frame)
-    {
-        if (frame.Territory != _lastLoggedTerritory)
-        {
-            _lastLoggedTerritory = frame.Territory;
-            _lastLoggedActorCount = -1;
-            Service.Log.Info($"[Encounter] territory={frame.Territory} cfc={frame.ContentFinderConditionId}");
-        }
-        var loaded = _session?.BossModules.LoadedModules.Count ?? 0;
-        if (loaded != _lastLoggedLoadedCount)
-        {
-            var prev = _lastLoggedLoadedCount;
-            _lastLoggedLoadedCount = loaded;
-            Service.Log.Info($"[Encounter] loaded boss modules: {prev} -> {loaded}" +
-                (loaded > 0 ? $" ({_session!.BossModules.LoadedModules[^1].GetType().Name}, party={frame.Party.Length})" : ""));
-        }
-        var now = DateTime.UtcNow;
-        if (frame.Actors.Length != _lastLoggedActorCount && now >= _nextActorDiag)
-        {
-            _nextActorDiag = now.AddSeconds(5);
-            _lastLoggedActorCount = frame.Actors.Length;
-            var enemies = 0;
-            uint sampleOid = 0;
-            foreach (var a in frame.Actors)
-            {
-                if (a.ObjectKind == 2 && a.SubKind == 5 && !a.IsDead)
-                {
-                    ++enemies;
-                    if (sampleOid == 0)
-                        sampleOid = a.OID;
-                }
-            }
-            Service.Log.Debug($"[Encounter] actors={frame.Actors.Length} liveEnemies={enemies} sampleOid=0x{sampleOid:X}");
-        }
-    }
-
-    private void UpdateZoneModuleCapture()
-    {
-        var zone = _session?.ZoneModules.ActiveModule;
-        if (zone == null)
-        {
-            if (ActiveZoneModuleName != null)
-            {
-                Service.Log.Info($"[Encounter] zone module deactivated: {ActiveZoneModuleName}");
-                ActiveZoneModuleName = null;
-            }
-            return;
-        }
-        var zoneType = zone.GetType().FullName ?? "unknown";
-        if ((ulong)zone.GetHashCode() != _lastActiveZoneModuleInstance || ActiveZoneModuleName != zoneType)
-        {
-            _lastActiveZoneModuleInstance = (ulong)zone.GetHashCode();
-            ActiveZoneModuleName = zoneType;
-            Service.Log.Info($"[Encounter] zone module activated: {zoneType}");
-        }
-    }
-
-    // One required builder for boss, automatic and zone hints. Failure is
-    // reported to consumers; no reduced hint pipeline replaces it.
-    private void UpdateForbiddenZones()
-    {
-        try
-        {
-            if (_session?.World.Party.Player() is not { } player)
-            {
-                _aiHints.Clear();
-                _localHazards = null;
-                LastForbiddenZoneCount = LastBossForbiddenZoneCount = 0;
-                ResetPlanningSnapshot();
-                _nextHintsRebuildUtc = DateTime.MinValue;
-                _hintModule = null;
-                return;
-            }
-            var now = _session.World.CurrentTime;
-            var module = _session.BossModules.ActiveModule;
-            var territory = _session.World.CurrentZone;
-            var hasBossHints = module?.StateMachine.ActivePhase != null;
-            if (now < _nextHintsRebuildUtc && ReferenceEquals(module, _hintModule)
-                && territory == _hintTerritory && hasBossHints == _hasBossHints)
-                return;
-            _hintModule = module;
-            _hasBossHints = hasBossHints;
-            _hintTerritory = territory;
-            _nextHintsRebuildUtc = now + HintsRebuildInterval;
-            Potd180EncounterAdapter.BeforeHints(module);
-            _session.UpdateHints(_hintsBuilder, _aiHints, 0, moveImminent: false);
-            _localHazards = null;
-            _hintsCapturedAt = now;
-            var count = _aiHints.ForbiddenZones.Count;
-            if (count != LastForbiddenZoneCount)
-            {
-                LastForbiddenZoneCount = count;
-                Service.Log.Debug($"[Encounter] forbidden zones: {count}");
-            }
-            LastBossForbiddenZoneCount = module?.StateMachine.ActivePhase != null ? count : 0;
-            UpdatePlanningSnapshot();
-        }
-        catch (Exception ex)
-        {
-            ResetPlanningSnapshot();
-            _aiHints.Clear();
-            _localHazards = null;
-            LastForbiddenZoneCount = LastBossForbiddenZoneCount = 0;
-            throw new InvalidOperationException($"Encounter hint build failed: {ex.Message}", ex);
-        }
-    }
+    public EncounterPlanningSnapshot? GetLocalHazards() => _localHazards;
+    public EncounterPlanningSnapshot? GetEncounterSnapshot() => _encounterSnapshot;
 
     public EncounterReadiness GetReadiness(ulong actorId, uint oid, DateTime now)
     {
         if (LastError != null) return new(EncounterReadinessKind.Faulted, LastError);
-        if (!IsAvailable || _session == null)
+        if (!IsAvailable || _context == null)
             return new(EncounterReadinessKind.Waiting, "Waiting for encounter host initialization.");
-        var result = _session.GetReadiness(actorId, oid, _hintsCapturedAt, now);
-        if (result.Kind == EncounterReadinessKind.Ready &&
-            (_encounterSnapshot?.EncounterId != actorId || _encounterSnapshot.Hints == null))
-            return new(EncounterReadinessKind.Faulted, "The active module has not published its planning snapshot.", _hintsCapturedAt);
-        return result;
+        if ((now - _lastObservation).TotalSeconds > .5)
+            return new(EncounterReadinessKind.Faulted, "Encounter world observations are stale.", _lastObservation);
+        if (_lastIdentity.Player == 0 || actorId == 0)
+            return new(EncounterReadinessKind.Waiting, "Waiting for player and encounter observations.", _lastObservation);
+        if (!EncounterCatalog.Supports(_lastIdentity.Territory, oid))
+            return new(EncounterReadinessKind.Unsupported, $"No encounter for OID 0x{oid:X}.", _lastObservation);
+        if (_encounterSnapshot?.EncounterId != actorId || _encounterSnapshot.BossOID != oid)
+            return new(EncounterReadinessKind.Waiting, "Waiting for the observed boss encounter.", _lastObservation);
+        if ((now - _hintsCapturedAt).TotalSeconds > .5)
+            return new(EncounterReadinessKind.Faulted, "Encounter hint publication is stale.", _hintsCapturedAt);
+        return new(EncounterReadinessKind.Ready, ActiveModuleName ?? "Encounter ready.", _hintsCapturedAt);
     }
 
     public EncounterFrame Read(ulong actorId = 0, uint oid = 0)
@@ -308,7 +197,7 @@ public sealed partial class EncounterMechanicHost : IEncounterSource, IDisposabl
         }
         var readiness = GetReadiness(actorId, oid, DateTime.UtcNow);
         return new(_encounterSnapshot, GetLocalHazards(), readiness,
-            MechanicExecutionState.Restrictions, _session?.World.CurrentTime ?? default);
+            MechanicExecutionState.Restrictions, _lastObservation);
     }
 
     /// <summary>Release a standalone inactive session. Borrowers never call this.</summary>
@@ -328,63 +217,6 @@ public sealed partial class EncounterMechanicHost : IEncounterSource, IDisposabl
         _healthFloor = default;
     }
 
-    private void UpdateDrawCapture()
-    {
-        var module = _session?.BossModules.ActiveModule;
-        if (module == null)
-        {
-            if (ActiveModuleName != null)
-            {
-                Service.Log.Info($"[Encounter] mechanic module deactivated: {ActiveModuleName}");
-                ActiveModuleName = null;
-                LastDrawCommands = [];
-                LastDrawCommandCount = 0;
-                LastBossForbiddenZoneCount = 0;
-            }
-            return;
-        }
-
-        var moduleType = module.GetType().FullName ?? "unknown";
-        if (module.GetHashCode() != (long)_lastActiveModuleInstance || ActiveModuleName != moduleType)
-        {
-            _lastActiveModuleInstance = (ulong)module.GetHashCode();
-            ActiveModuleName = moduleType;
-            Service.Log.Info($"[Encounter] mechanic module activated: {moduleType}");
-        }
-
-        try
-        {
-            var result = MechanicModuleDrawCapture.Capture(module, 0, new BossMod.Angle(0));
-            LastDrawCommands = result.Commands;
-            if (result.Commands.Count != LastDrawCommandCount)
-                Service.Log.Debug($"[Encounter] boss draw commands: {result.Commands.Count}");
-            LastDrawCommandCount = result.Commands.Count;
-            if (result.Errors.Count > 0 && result.Errors[0].Exception.Message != _lastLoggedError)
-            {
-                _lastLoggedError = result.Errors[0].Exception.Message;
-                Service.Log.Warning($"[Encounter] draw capture error stage={result.Errors[0].Stage}: {result.Errors[0].Exception.Message}");
-            }
-        }
-        catch (Exception ex)
-        {
-            Service.Log.Warning($"[Encounter] draw capture failed: {ex.Message}");
-        }
-
-    }
-
-    private static string ResolveGameVersion()
-    {
-        try
-        {
-            if (Service.DataManager.GameData.Repositories.TryGetValue("ffxiv", out var repo) && !string.IsNullOrEmpty(repo.Version))
-                return repo.Version;
-        }
-        catch
-        {
-        }
-        return "live";
-    }
-
     public void Dispose()
     {
         if (_disposed) return;
@@ -400,21 +232,24 @@ public sealed partial class EncounterMechanicHost : IEncounterSource, IDisposabl
         try { _mapEffects?.Dispose(); }
         catch (Exception ex) { Service.Log.Warning($"[Encounter] map capture dispose error: {ex.Message}"); }
         _mapEffects = null;
-        try { _hintsBuilder?.Dispose(); }
-        catch (Exception ex) { Service.Log.Warning($"[Encounter] hints builder dispose error: {ex.Message}"); }
-        _hintsBuilder = null;
-        try { _session?.Dispose(); }
-        catch (Exception ex) { Service.Log.Warning($"[Encounter] session dispose error: {ex.Message}"); }
-        _session = null;
-        _feed = null;
-        ResetPlanningSnapshot();
-        _localHazards = null;
-        _aiHints.Clear();
-        _hintModule = null;
-        _hintsCapturedAt = default;
-        _nextHintsRebuildUtc = DateTime.MinValue;
-        LastDrawCommands = [];
-        LastDrawCommandCount = LastForbiddenZoneCount = LastBossForbiddenZoneCount = 0;
+        _eventBuffer.Reset();
+        _actorObservations.Reset();
+        _context = null;
+        _lastObservation = default;
+        _lastIdentity = default;
+        _lastActive = false;
+        ClearPublication();
+    }
+
+    private void ClearPublication()
+    {
+        _publishedPendingDisplacements = [];
+        _publishedNativeDisplacement = null;
+        _localHazards = _encounterSnapshot = null;
+        _drawing.Clear();
+        _hintsCapturedAt = _nextPublication = default;
+        _drawCommands = [];
+        LastForbiddenZoneCount = LastBossForbiddenZoneCount = 0;
         ActiveModuleName = ActiveZoneModuleName = null;
         IsAvailable = false;
     }

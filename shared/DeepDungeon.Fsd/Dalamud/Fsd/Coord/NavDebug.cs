@@ -100,7 +100,7 @@ internal static class NavDebug
         if (dd == null)
             return new { ok = false, error = "not inside a deep dungeon" };
         if (FloorMapKey.For(dd) is not { } key)
-            return new { ok = true, floor = dd->Floor, terrain = "BMR encounter arena" };
+            return new { ok = true, floor = dd->Floor, terrain = "encounter arena" };
         var template = FloorMap.Get(key);
         if (template == null) return new { ok = false, error = FloorMap.Error };
         var nav = NavBitmap.Create(template, dd);

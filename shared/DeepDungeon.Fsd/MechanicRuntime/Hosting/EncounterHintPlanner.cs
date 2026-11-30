@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Threading;
-using BossMod;
+using DeepDungeon.MechanicGeometry;
 
 namespace MasterPlayer.MechanicRuntime;
 
@@ -14,10 +14,8 @@ public sealed partial class EncounterHintPlanner
     public const double ImpactLeadSeconds = .15;
     private double _routeHorizon;
     private static readonly (int X, int Z)[] Directions = NavigationGrid.Directions;
-    private INavigationGrid? _terrainGrid;
+    private EncounterTerrainGrid? _terrainGrid;
     private INavigationGrid? _topology;
-    private ArenaBounds? _arena;
-    private WPos _center;
     private int _width, _height, _count;
     private Vector2[] _positions = [];
     private byte[] _edges = [];
@@ -30,12 +28,13 @@ public sealed partial class EncounterHintPlanner
 
     public double FirstWaveSeconds { get; private set; }
     public double SecondWaveSeconds { get; private set; }
-    public void Reset() { _arena = null; _topology = null; _shapeDistances.Clear(); ResetRoute(); }
+    public void Reset() { _terrainGrid = null; _topology = null; _shapeDistances.Clear(); ResetRoute(); }
 
     internal void ResetRoute() { ResetIntervals(); ResetForward(); }
 
     public EncounterRoute Plan(in EncounterRouteRequest request, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         IntervalExpanded = 0; IntervalBudgetReached = false;
         Solver = Work = "none"; SearchEvaluations = SearchExtensions = 0; SearchExit = null;
         var q = request;
@@ -46,19 +45,25 @@ public sealed partial class EncounterHintPlanner
             || !float.IsFinite(q.Speed) || q.Speed <= 0 || !Finite(q.Position) || !Finite(q.Goal)
             || !float.IsFinite(q.GoalRadius) || q.GoalRadius < 0)
             return Route(q, EncounterRouteKind.NoRoute, [], 0, 0, 0, "invalid-hint-request");
+        if (snapshot.PositionGoal is { RequiresStatusReceipt: false } goal && goal.Deadline < q.Now)
+        {
+            snapshot = snapshot with { PositionGoal = null };
+            q = q with { Snapshot = snapshot };
+        }
         UpdateWaveTimes(q);
         var grid = q.Grid ?? GetArenaGrid(snapshot, cancellationToken);
         q = q with { Grid = grid, Terrain = q.Terrain ?? grid };
         EnsureGrid(grid, cancellationToken);
         _positions[_count] = q.Position;
-        if (q.Displacement == null && (q.Observation is { MovementLocked: true } or { PendingDisplacement: true } or { ForcedMovement: true }
-            || snapshot.Hints?.PendingKnockback == true) || snapshot.Hints?.HoldMovement(q.Now) == true)
+        if (q.Displacement == null && (q.Observation is { MovementLocked: true } or { ForcedMovement: true }) ||
+            snapshot.Hints?.HoldMovement(q.Now) == true)
         {
             var velocity = q.Velocity;
             var stopped = q.Position + q.Motion.Advance(ref velocity, Vector2.Zero, .25);
             EncounterRoutePoint[] hold = [new(q.Position, 0), new(stopped, .25) { CommandVelocity = Vector2.Zero }];
             var check = EncounterCandidateValidator.Evaluate(q, hold, .25);
-            return Route(q, EncounterRouteKind.Ready, hold, check.Violations, check.Exposure, 0, "hint-movement-hold") with { AllowCorrection = false };
+            return Route(q, EncounterRouteKind.Ready, hold, check.Violations, check.Exposure, 0, "hint-movement-hold") with
+                { AllowCorrection = false, Complete = snapshot.PositionGoal is not { RequiresStatusReceipt: true } };
         }
 
         // A later displacement with missing timing cannot invalidate earlier walking.
@@ -88,8 +93,9 @@ public sealed partial class EncounterHintPlanner
                 return Route(q, EncounterRouteKind.NoRoute, [], 0, 0, 0, timingIssue) with { Complete = false };
         }
         _planningHorizon = _routeHorizon;
-        BeginCandidateBudget();
+        BeginCandidateBudget(q.IntervalBudget);
         var result = PlanAutomatic(q, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         if (result.Kind == EncounterRouteKind.NoRoute && _planBudgetReached)
             result = result with { Reason = "hint-budget-exhausted" };
         if (timingIssue != null)
@@ -98,7 +104,7 @@ public sealed partial class EncounterHintPlanner
                 ? result with { Complete = false, Reason = timingIssue }
                 : result with { Kind = EncounterRouteKind.NoRoute, Points = [], Complete = false, Reason = $"{timingIssue};prefix:{result.Reason}" };
         }
-        if (ReferenceEquals(result, q.Continuation)) return _deliveredRoute = result;
+        if (ReferenceEquals(result, q.Continuation) || ReferenceEquals(result, _deliveredRoute)) return _deliveredRoute = result;
         IntervalExpanded = Solver != "sipp" ? SearchExtensions : _totalExpanded;
         IntervalBudgetReached = _planBudgetReached;
         return _deliveredRoute = result with { Expanded = IntervalExpanded };
@@ -111,12 +117,9 @@ public sealed partial class EncounterHintPlanner
 
     private INavigationGrid GetArenaGrid(EncounterPlanningSnapshot s, CancellationToken token)
     {
-        if (!ReferenceEquals(_arena, s.Arena) || _center != s.ArenaCenter)
-        {
+        if (_terrainGrid == null || !_terrainGrid.Matches(s))
             _terrainGrid = new EncounterTerrainGrid(s, token);
-            _arena = s.Arena; _center = s.ArenaCenter;
-        }
-        return new MechanicNavigationGrid(_terrainGrid!, s);
+        return new MechanicNavigationGrid(_terrainGrid, s);
     }
 
     private void EnsureGrid(INavigationGrid grid, CancellationToken token)
@@ -125,12 +128,14 @@ public sealed partial class EncounterHintPlanner
         _topology = null; // A cancelled fill cannot be reused as a complete topology.
         _width = grid.Width; _height = grid.Height; _count = _width * _height;
         _positions = new Vector2[_count + 1]; _baseWalk = new bool[_count + 1]; _edges = new byte[_count];
+        var arena = grid.Topology as EncounterTerrainGrid;
         for (var i = 0; i < _count; ++i)
         {
             if ((i & 255) == 0) token.ThrowIfCancellationRequested();
             var p = grid.GridToWorld(i % _width, i / _width);
             _positions[i] = new(p.X, p.Z); _baseWalk[i] = grid.Topology.IsFree(i % _width, i / _width);
             if (!_baseWalk[i]) continue;
+            if (arena != null) { _edges[i] = arena.Edges[i]; continue; }
             for (var d = 0; d < 8; ++d)
                 if (NavigationGrid.Connected(grid.Topology, i % _width, i / _width, Directions[d].X, Directions[d].Z))
                     _edges[i] |= (byte)(1 << d);
@@ -143,13 +148,14 @@ public sealed partial class EncounterHintPlanner
     private static bool TerrainLegal(EncounterRouteRequest q, Vector2 from, Vector2 to) =>
         q.Terrain!.CanTraverse(new Vector3(from.X, 0, from.Y), new(to.X, 0, to.Y));
 
-    private bool Prepare(EncounterRouteRequest q)
+    private bool Prepare(EncounterRouteRequest q, CancellationToken token)
     {
         var s = q.Snapshot;
         if (_shapeDistances.Count > 96) _shapeDistances.Clear();
         if (_distances.Length < s.Hazards.Length) Array.Resize(ref _distances, s.Hazards.Length);
         for (var h = 0; h < s.Hazards.Length; ++h)
         {
+            token.ThrowIfCancellationRequested();
             if (CandidateBudgetExpired()) return false;
             var zone = s.Hazards[h];
             var key = (zone.Shape, zone.ClearanceMargin);
@@ -159,7 +165,11 @@ public sealed partial class EncounterHintPlanner
                 field = _fieldPool[_usedFields++];
                 for (var i = 0; i < _count; ++i)
                 {
-                    if ((i & 255) == 0 && CandidateBudgetExpired()) return false;
+                    if ((i & 255) == 0)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (CandidateBudgetExpired()) return false;
+                    }
                     var d = _baseWalk[i] ? EncounterHazardRules.Clearance(zone, _positions[i])
                         : float.PositiveInfinity;
                     field[i] = float.IsFinite(d) ? d : float.NegativeInfinity;
@@ -173,7 +183,11 @@ public sealed partial class EncounterHintPlanner
         if (!_walkPrepared)
         for (var i = 0; i < _count; ++i)
         {
-            if ((i & 255) == 0 && CandidateBudgetExpired()) return false;
+            if ((i & 255) == 0)
+            {
+                token.ThrowIfCancellationRequested();
+                if (CandidateBudgetExpired()) return false;
+            }
             _walk[i] = _baseWalk[i]
                 && q.Grid!.IsFree(i % _width, i / _width);
         }
@@ -206,5 +220,5 @@ public sealed partial class EncounterHintPlanner
     }
 
     private static bool HasDynamicGeometry(EncounterPlanningSnapshot snapshot) =>
-        snapshot.StaticObstacles.Length != 0 || snapshot.TemporaryObstacles.Length != 0 || snapshot.Hints?.ObstacleMap.Bitmap != null;
+        snapshot.StaticObstacles.Length != 0 || snapshot.TemporaryObstacles.Length != 0;
 }

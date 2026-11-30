@@ -1506,7 +1506,7 @@ namespace DeepDungeon.Fsd.Dalamud
         {
             if (FloorMapKey.For(dd) is not { } key)
             {
-                ImGui.TextUnformatted("Boss 場地使用 BMR 機制地圖");
+                ImGui.TextUnformatted("Boss 場地使用機制模組的場地邊界與地形");
                 return;
             }
             var template = FloorMap.Get(key);

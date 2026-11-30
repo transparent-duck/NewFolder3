@@ -7,6 +7,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor;
 
 internal sealed partial class FloorExplorationController
 {
+    internal const uint PtSerenityIncenseStatusId = 4584;
     private bool _magiciteAwaitingRelease;
 
     internal void ObserveMagiciteUse(byte typeId)
@@ -67,6 +68,7 @@ internal sealed partial class FloorExplorationController
                 ? FindAvailableHohMagicite(dd) : (byte)0;
         }
         if (dd->DeepDungeonId != 4) return 0;
+        if (HasLocalPlayerStatus(PtSerenityIncenseStatusId)) return 0;
 
         var decision = SilverChestOvercapPolicy.Decide(Coord.SiteSearchBoundary.ReadStoneCount(dd),
             GetStoneCountAvailableForFloorUse(3) > 0,

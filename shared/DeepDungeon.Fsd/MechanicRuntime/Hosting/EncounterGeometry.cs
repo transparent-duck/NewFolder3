@@ -1,6 +1,7 @@
 using System;
 using System.Numerics;
-using BossMod;
+using DeepDungeon.MechanicGeometry;
+using DeepDungeon.Fsd.Core;
 
 namespace MasterPlayer.MechanicRuntime;
 
@@ -13,8 +14,22 @@ public static class EncounterGeometry
     public const float SegmentSpacing = .25f;
     public const float CollisionMargin = .35f;
 
+    internal static bool HasStopClearance(in EncounterPlanningSnapshot snapshot, Vector3 position)
+    {
+        const float radius = NavigationRange.MovementTolerance;
+        var world = new WPos(position.X, position.Z);
+        var feet = new Vector2(position.X, position.Z);
+        if (snapshot.PhysicalBossFloor is { } floor && !floor.CanTraverse(feet, feet)) return false;
+        if (!ArenaHasClearance(snapshot, world, radius)) return false;
+
+        foreach (var obstacle in snapshot.StaticObstacles)
+            if (obstacle.Distance(world) < CollisionMargin + radius) return false;
+        return true;
+    }
+
     public static bool GeometryLegal(in EncounterPlanningSnapshot snapshot, Vector2 from, Vector2 to)
     {
+        if (snapshot.PhysicalBossFloor is { } physicalFloor && !physicalFloor.CanTraverse(from, to)) return false;
         if (!ArenaSegmentLegal(snapshot, from, to)) return false;
         foreach (var obstacle in from == to ? Array.Empty<ShapeDistance>() : snapshot.TemporaryObstacles)
         {
@@ -34,32 +49,65 @@ public static class EncounterGeometry
                 escaped |= !inside;
             }
         }
-        if (snapshot.Hints is not { ObstacleMap.Bitmap: { } bitmap } hints) return true;
-        var region = hints.ObstacleMap;
-        if (!region.HasObstacleMapLineOfSight(snapshot.ArenaCenter, new(from.X, from.Y), new(to.X, to.Y)))
-            return false;
-        var n = Math.Max(1, (int)MathF.Ceiling(Vector2.Distance(from, to) / 0.25f));
-        for (var i = 0; i <= n; ++i)
-        {
-            var p = Vector2.Lerp(from, to, (float)i / n);
-            // Include clearance around a cell rather than checking its centre only.
-            for (var offset = 0; offset < 5; ++offset)
-            {
-                var sample = new WPos(p.X + (offset == 1 ? .35f : offset == 2 ? -.35f : 0),
-                    p.Y + (offset == 3 ? .35f : offset == 4 ? -.35f : 0));
-                if (region.TryWorldToBitmapCell(snapshot.ArenaCenter, sample, out var x, out var z)
-                    && bitmap[x, z]) return false;
-            }
-        }
         return true;
     }
 
-    private static bool ArenaSegmentLegal(in EncounterPlanningSnapshot snap, Vector2 from, Vector2 to)
+    internal static bool HasDisplacementClearance(EncounterPlanningSnapshot snapshot,
+        Vector2 from, Vector2 to, float startRadius, float endRadius)
+    {
+        return IsClear(from, startRadius) && IsClear(to, endRadius) && ClearBetween(from, to, startRadius, endRadius);
+
+        bool IsClear(Vector2 center, float radius)
+        {
+            var world = new WPos(center.X, center.Y);
+            if (!ArenaHasClearance(snapshot, world, radius)) return false;
+            foreach (var obstacle in snapshot.StaticObstacles)
+                if (!(obstacle.Distance(world) >= CollisionMargin + radius)) return false;
+            foreach (var obstacle in snapshot.TemporaryObstacles)
+                if (!(obstacle.Distance(world) >= EncounterHintPlanner.HintMargin + radius)) return false;
+            return snapshot.PhysicalBossFloor?.HasClearance(center, radius) != false;
+        }
+
+        // The disk at the midpoint encloses a whole tapered slice. A failed
+        // coarse check can be subdivided without inflating the launch to the landing radius.
+        bool ClearBetween(Vector2 start, Vector2 end, float firstRadius, float lastRadius)
+        {
+            var center = (start + end) * .5f;
+            var length = Vector2.Distance(start, end);
+            if (IsClear(center, lastRadius + length * .5f)) return true;
+            var middleRadius = (firstRadius + lastRadius) * .5f;
+            return length > SegmentSpacing && IsClear(center, middleRadius) &&
+                ClearBetween(start, center, firstRadius, middleRadius) && ClearBetween(center, end, middleRadius, lastRadius);
+        }
+    }
+
+    private static bool ArenaHasClearance(in EncounterPlanningSnapshot snapshot, WPos point, float radius)
+    {
+        if (snapshot.UsesDutyTerrain) return true;
+        var offset = point - snapshot.ArenaCenter;
+        return snapshot.Arena switch
+        {
+            ArenaBoundsCircle circle => offset.Length() + radius <= circle.Radius,
+            ABRect rect => MathF.Abs(offset.Dot(rect.Orientation.OrthoL())) + radius <= rect.HalfWidth &&
+                MathF.Abs(offset.Dot(rect.Orientation)) + radius <= rect.HalfHeight,
+            ArenaBoundsCustom custom => custom.Polygon.PolygonCircleIntersection(offset, radius) == PolygonShapeRelation.Inside,
+            _ => false
+        };
+    }
+
+    internal static bool ArenaSegmentLegal(in EncounterPlanningSnapshot snap, Vector2 from, Vector2 to)
     {
         var edgeLen = (to - from).Length();
         var samples = Math.Max(1, (int)Math.Ceiling(edgeLen / SegmentSpacing));
         var initialOffset = new WPos(from.X, from.Y) - snap.ArenaCenter;
         var entered = snap.Arena.Contains(initialOffset);
+        if (entered && edgeLen > 0 && snap.Arena is ArenaBoundsCustom custom)
+        {
+            var direction = new WDir(to.X - from.X, to.Y - from.Y) / edgeLen;
+            if (custom.Polygon.PolygonCapsuleIntersection(initialOffset, direction, edgeLen, 0)
+                != PolygonShapeRelation.Inside) return false;
+            if (snap.StaticObstacles.Length == 0) return true;
+        }
         var lastOutsideDistance = entered ? 0 : (initialOffset - snap.Arena.ClampToBounds(initialOffset)).Length();
         for (var s = 0; s <= samples; ++s)
         {

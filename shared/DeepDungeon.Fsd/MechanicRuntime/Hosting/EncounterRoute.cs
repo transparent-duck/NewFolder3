@@ -5,6 +5,11 @@ namespace MasterPlayer.MechanicRuntime;
 
 public enum EncounterRouteKind { Ready, Approach, NoRoute }
 
+public readonly record struct IntervalSearchBudget(int MaxExpansions, TimeSpan MaxDuration)
+{
+    public static readonly IntervalSearchBudget Synchronous = new(9_000, TimeSpan.FromMilliseconds(15));
+}
+
 public readonly record struct EncounterRoutePoint(Vector2 Position, double Seconds)
 {
     public Vector2? CommandVelocity { get; init; }
@@ -25,7 +30,14 @@ public sealed record EncounterRoute(ulong EncounterId, DateTime OriginUtc,
     public bool Timed { get; init; } = true;
     public bool AllowCorrection { get; init; } = true;
     public bool Complete { get; init; } = true;
+    public bool ReplanAtEnd { get; init; }
+    internal PositionGoal? ReceiptGoal { get; init; }
+    internal int ReceiptStop { get; init; } = -1;
     internal DeepDungeon.MechanicPlanning.PlanScore? Assessment { get; init; }
+    public bool ProjectedDeath => Assessment?.ProjectedDeath == true;
+    public long PredictedDamage => Assessment?.KnownDamage ?? 0;
+    public int UnknownDamageHits => Assessment?.UnknownDamageHits ?? 0;
+    internal double KnockbackSlack { get; init; } = double.PositiveInfinity;
 }
 
 /// <summary>One frozen planning request — the surface captures everything
@@ -44,8 +56,19 @@ public readonly record struct EncounterRouteRequest(
     public NavigationObservation? Observation { get; init; }
     public INavigationTerrain? Terrain { get; init; }
     public INavigationGrid? Grid { get; init; }
+    public IntervalSearchBudget? IntervalBudget { get; init; } = IntervalSearchBudget.Synchronous;
+    internal TimeSpan RiskHandoffAllowance { get; init; }
+    internal Action<EncounterRoute>? PublishRiskIncumbent { get; init; }
     internal bool IntervalTiming { get; init; }
     internal KnockbackPrediction? TimingBoundary { get; init; }
+
+    internal bool CanContactPositionGoal(Vector2 position, double seconds) =>
+        Snapshot.PositionGoal is { } goal && goal.Distance(position) == 0 &&
+        (goal.Deadline == null || seconds <= (goal.Deadline.Value - Now).TotalSeconds + 1e-7);
+
+    internal bool ContactsPositionGoal(Vector2 position, double from, double until) =>
+        CanContactPositionGoal(position, from) && (Snapshot.PositionGoal is not { RequiresStatusReceipt: true } goal ||
+            Math.Min(until, (goal.Deadline - Now)?.TotalSeconds ?? double.PositiveInfinity) > from);
 
     internal bool CanEndAt(Vector2 position, double seconds, in MechanicBranchState branch)
     {

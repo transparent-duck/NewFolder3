@@ -1,4 +1,4 @@
-using BossMod;
+using DeepDungeon.MechanicGeometry;
 using DeepDungeon.MechanicPlanning;
 
 namespace MasterPlayer.MechanicRuntime;
@@ -120,7 +120,7 @@ internal sealed class EncounterEventSearch(int budget) : IResearchPlanner<Encoun
     {
         var result = new List<double>();
         var last = problem.StartTime;
-        var continuous = problem.Request.Snapshot.Hints is { KeepMoving: true } or { Mode: AIHints.SpecialMode.Freezing };
+        var continuous = problem.Request.Snapshot.Hints is { KeepMoving: true } or { Mode: EncounterMovementMode.Freezing };
         var maxLeg = continuous ? 1.2 : 4;
         foreach (var at in problem.DecisionTimes.Append(problem.End).Where(t => t > problem.StartTime && t <= problem.End).Order())
         {
@@ -322,8 +322,9 @@ internal sealed class EncounterEventSearch(int budget) : IResearchPlanner<Encoun
     private static List<Branch> SelectLayer(List<Branch> candidates)
     {
         var selected = new List<Branch>();
-        foreach (var candidate in candidates.OrderBy(b => b.Score.Failures)
+        foreach (var candidate in candidates.OrderBy(b => b.Score.ProjectedDeath).ThenBy(b => b.Score.Failures)
                      .ThenByDescending(b => b.Score.Failures > 0 ? b.Score.FirstViolation : 0)
+                     .ThenBy(b => b.Score.MovedBeforeContactResolved)
                      .ThenByDescending(b => b.Priority).ThenBy(b => b.Score))
         {
             var state = candidate.State;
@@ -343,6 +344,7 @@ internal sealed class EncounterEventSearch(int budget) : IResearchPlanner<Encoun
         if (Vector2.DistanceSquared(first.P, second.P) >= 1.44f
             || Vector2.DistanceSquared(first.Velocity, second.Velocity) > 1
             || first.Forced != second.Forced || first.Failures != second.Failures
+            || first.RemainingHealth != second.RemainingHealth
             || first.EventIndex != second.EventIndex || first.Stopped != second.Stopped
             || a.Immune != b.Immune || a.Active != b.Active || a.Reported != b.Reported
             || Math.Abs(a.Deadline - b.Deadline) > .12 || Math.Abs(a.SafeContact - b.SafeContact) > .12

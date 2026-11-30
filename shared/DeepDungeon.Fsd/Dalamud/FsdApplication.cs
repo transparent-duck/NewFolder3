@@ -6,6 +6,7 @@ using global::Dalamud.Plugin.Services;
 using DeepDungeon.Fsd.Core;
 using DeepDungeon.Fsd.Dalamud.Runtime;
 using DeepDungeon.Fsd.Dalamud.Runtime.Navigation;
+using DeepDungeon.Fsd.Runtime;
 
 namespace DeepDungeon.Fsd.Dalamud;
 

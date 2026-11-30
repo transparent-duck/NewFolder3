@@ -1,6 +1,5 @@
 using System.Buffers.Binary;
-using BossMod;
-using static BossMod.Components.GenericKnockback;
+using DeepDungeon.MechanicGeometry;
 
 namespace MasterPlayer.MechanicRuntime;
 
@@ -18,33 +17,33 @@ internal static class KnockbackMotionData
 {
     private static readonly Dictionary<string, double?> Delays = new(StringComparer.Ordinal);
     private static readonly Dictionary<(uint Action, uint CasterOid), string?> TimelineKeys = new();
-    private static readonly Dictionary<(uint Action, string? TimelineKey, float Distance, Kind Kind), KnockbackMotionTiming> Profiles = new();
+    private static readonly Dictionary<(uint Action, string? TimelineKey, float Distance, DisplacementKind Kind), KnockbackMotionTiming> Profiles = new();
     private static readonly Dictionary<uint, HashSet<(ushort Row, byte Extra)>> ObservedRows = new();
     private static Lumina.Excel.Sheets.Knockback[]? _rows;
 
-    internal static void Observe(ActorCastEvent action)
+    internal static void Observe(MechanicEventActionEffect action)
     {
-        if (action.Action.Type != ActionType.Spell) return;
+        if (action.ActionType != 1) return;
         foreach (var target in action.Targets)
-            foreach (ref readonly var effect in target.Effects.ValidEffects())
-                if (effect.Type == ActionEffectType.Knockback)
+            foreach (var effect in target.RawEffects)
+                if ((byte)effect == 31)
                 {
-                    if (!ObservedRows.TryGetValue(action.Action.ID, out var rows))
-                        ObservedRows.Add(action.Action.ID, rows = new());
+                    if (!ObservedRows.TryGetValue(action.ActionId, out var rows))
+                        ObservedRows.Add(action.ActionId, rows = new());
                     // Invalidate only this action on new evidence; keep raw row identity.
-                    if (rows.Add((effect.Value, effect.Param0)))
-                        foreach (var key in Profiles.Keys.Where(k => k.Action == action.Action.ID).ToArray())
+                    if (rows.Add(((ushort)(effect >> 48), (byte)(effect >> 8))))
+                        foreach (var key in Profiles.Keys.Where(k => k.Action == action.ActionId).ToArray())
                             Profiles.Remove(key);
                 }
     }
 
-    internal static KnockbackMotionTiming Resolve(uint action, uint casterOid, float distance, Kind kind, bool effectActivation)
+    internal static KnockbackMotionTiming Resolve(uint action, uint casterOid, float distance, DisplacementKind kind, bool effectActivation)
     {
         var timelineKey = GetTimelineKey(action, casterOid);
         var key = (action, timelineKey, distance, kind);
         if (!Profiles.TryGetValue(key, out var profile))
         {
-            var rows = _rows ??= Service.LuminaGameData.GetExcelSheet<Lumina.Excel.Sheets.Knockback>()!.ToArray();
+            var rows = _rows ??= MechanicRuntimeEnvironment.GameData.GetExcelSheet<Lumina.Excel.Sheets.Knockback>()!.ToArray();
             var speed = float.PositiveInfinity;
             uint rowId = 0;
             var observed = ObservedRows.TryGetValue(action, out var ids);
@@ -75,12 +74,12 @@ internal static class KnockbackMotionData
         return effectActivation ? profile : profile with { ApplicationDelay = 0 };
     }
 
-    private static bool MatchesDirection(byte direction, Kind kind) => kind switch
+    private static bool MatchesDirection(byte direction, DisplacementKind kind) => kind switch
     {
-        Kind.AwayFromOrigin => direction is 0 or 6,
-        Kind.DirForward => direction is 1 or 3,
-        Kind.DirLeft => direction == 5,
-        Kind.DirRight => direction == 4,
+        DisplacementKind.AwayFromOrigin => direction is 0 or 6,
+        DisplacementKind.DirForward => direction is 1 or 3,
+        DisplacementKind.DirLeft => direction == 5,
+        DisplacementKind.DirRight => direction == 4,
         _ => true,
     };
 
@@ -88,7 +87,7 @@ internal static class KnockbackMotionData
     {
         var identity = (action, casterOid);
         if (TimelineKeys.TryGetValue(identity, out var key)) return key;
-        var data = Service.LuminaGameData;
+        var data = MechanicRuntimeEnvironment.GameData;
         key = data.GetExcelSheet<Lumina.Excel.Sheets.Action>()?.GetRowOrDefault(action)
             ?.AnimationEnd.ValueNullable?.Key.ExtractText();
         const string placeholder = "[SKL_ID]";
@@ -108,7 +107,7 @@ internal static class KnockbackMotionData
     {
         if (string.IsNullOrEmpty(key) || key.Contains("[SKL_ID]", StringComparison.Ordinal)) return null;
         if (Delays.TryGetValue(key, out var value)) return value;
-        value = ReadApplicationDelay(Service.LuminaGameData.GetFile($"chara/action/{key}.tmb")?.Data);
+        value = ReadApplicationDelay(MechanicRuntimeEnvironment.GameData.GetFile($"chara/action/{key}.tmb")?.Data);
         Delays.Add(key, value);
         return value;
     }

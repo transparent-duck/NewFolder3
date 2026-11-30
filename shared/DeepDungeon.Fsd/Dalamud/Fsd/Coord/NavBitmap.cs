@@ -190,6 +190,8 @@ internal sealed class NavBitmap : INavigationGrid
         x >= 0 && y >= 0 && x < Width && y < Height && (_blocked[y * _rowBytes + (x >> 3)] & (0x80 >> (x & 7))) == 0;
 
     public bool CanStand(Vector3 position) => CanTraverse(position, position);
+    // The loaded raster and its door overlays already reserve tracking tolerance.
+    public bool HasStopClearance(Vector3 position) => true;
     public bool CanTraverse(Vector3 from, Vector3 to) => NavigationGridTraversal.CanTraverse(
         new(from.X, from.Z), new(to.X, to.Z), new(_origin.X, _origin.Z),
         _pixelSize, Width, Height, _cellFree);

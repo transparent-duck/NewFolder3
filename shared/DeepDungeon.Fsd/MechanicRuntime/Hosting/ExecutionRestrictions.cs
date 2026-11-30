@@ -1,4 +1,4 @@
-using BossMod;
+using DeepDungeon.MechanicGeometry;
 
 namespace MasterPlayer.MechanicRuntime;
 
@@ -25,19 +25,4 @@ public static class MechanicExecutionState
         960 => ExecutionRestrictions.StopAll, // Pyretic: movement and all actions, including items.
         _ => ExecutionRestrictions.None
     };
-
-    public static ExecutionRestrictions FromHints(AIHints hints, DateTime now)
-    {
-        var result = hints.ForceCancelCast ? ExecutionRestrictions.CancelCast : ExecutionRestrictions.None;
-        var mode = hints.ImminentSpecialMode;
-        if (now.AddSeconds(EncounterHintPlanner.ImpactLeadSeconds) >= mode.activation
-            && (mode.finish == default || now <= mode.finish))
-            result |= mode.mode switch
-            {
-                AIHints.SpecialMode.Pyretic => ExecutionRestrictions.StopAll,
-                AIHints.SpecialMode.NoMovement => ExecutionRestrictions.Movement,
-                _ => ExecutionRestrictions.None
-            };
-        return result;
-    }
 }

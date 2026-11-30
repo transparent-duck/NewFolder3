@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using MasterPlayer.MechanicRuntime;
@@ -8,7 +9,15 @@ namespace DeepDungeon.Fsd.Dalamud.Coord;
 internal sealed partial class NavigationSurface
 {
     private sealed record PendingPlan(long Id, int Generation, NavigationRequest Request,
-        Vector2 PreviousDirection, CancellationTokenSource Cancellation, Task<PlanCompletion> Work);
+        Vector2 PreviousDirection, CancellationTokenSource Cancellation, Task<PlanCompletion> Work,
+        RiskIncumbent Incumbent);
+
+    private sealed class RiskIncumbent
+    {
+        private PlanCompletion? _ready;
+        internal void Publish(PlanCompletion route) => Interlocked.Exchange(ref _ready, route);
+        internal PlanCompletion? Take() => Interlocked.Exchange(ref _ready, null);
+    }
 
     private readonly NavigationPlanner _backgroundPlanner = new();
     private int _backgroundGeneration = -1;
@@ -19,14 +28,18 @@ internal sealed partial class NavigationSurface
     private IReadOnlyList<Vector3> _rawPath = [];
     private PlannerDiagnostics _planDiagnostics;
 
-    private void InvalidatePlanning(DateTime nextReplan)
+    private void CancelPendingPlan(DateTime nextReplan)
     {
         ++_generation;
         _nextReplan = nextReplan;
         _pendingPlan?.Cancellation.Cancel();
+    }
+
+    private void InvalidatePlanning(DateTime nextReplan)
+    {
+        CancelPendingPlan(nextReplan);
         _lastAttackApproachGoal = null;
         _regionPlanner.Reset();
-        _currentTerrain = null;
         _rawPath = [];
         _planDiagnostics = default;
     }
@@ -36,9 +49,10 @@ internal sealed partial class NavigationSurface
         // FSD snapshots own their forecast arrays and Deep Dungeon goal closures
         // capture geometry or values. The duty grid is replaced rather than edited.
         // The live follower is the mutable input that needs a per-request copy.
-        request = request with { Follower = _follower.CopyForPrediction() };
+        request = request with { Follower = _follower.CopyForPrediction(), IntervalBudget = null };
         var generation = _generation;
         var cancellation = new CancellationTokenSource();
+        var incumbent = new RiskIncumbent();
         var token = cancellation.Token;
         var work = Task.Run(() =>
         {
@@ -48,14 +62,45 @@ internal sealed partial class NavigationSurface
                 _backgroundPlanner.ResetRoute();
                 _backgroundGeneration = generation;
             }
-            return MeasurePlan(_backgroundPlanner, request, token);
+            var workerRequest = request;
+            if (request is { Encounter: not null, AttackApproachTarget: 0 })
+            {
+                var started = DateTime.UtcNow;
+                var stamp = Stopwatch.GetTimestamp();
+                workerRequest = request with { PublishRiskIncumbent = (route, terrain) =>
+                {
+                    var diagnostics = new PlannerDiagnostics(_backgroundPlanner) with
+                    { Solver = "sipp", Work = route.PredictedHits > 0 ? "min-hit" : "search",
+                        SearchExit = "risk-incumbent", IntervalExpanded = route.Expanded };
+                    incumbent.Publish(new(route, started, DateTime.UtcNow, Stopwatch.GetElapsedTime(stamp).TotalMilliseconds,
+                        terrain, [], diagnostics));
+                } };
+            }
+            return MeasurePlan(_backgroundPlanner, workerRequest, token);
         }, token);
-        _pendingPlan = new(++_planSequence, generation, request, _lastDirection, cancellation, work);
+        _pendingPlan = new(++_planSequence, generation, request, _lastDirection, cancellation, work, incumbent);
+    }
+
+    private void CancelSupersededEncounterPlan(EncounterPlanningSnapshot current, DateTime now)
+    {
+        if (_pendingPlan is { Cancellation.IsCancellationRequested: false, Request.Encounter: { } planned }
+            && current.HasNewMovementEvents(planned, now))
+            CancelPendingPlan(now);
     }
 
     private void CompleteBackgroundPlan(DateTime now, float speed, EncounterPlanningSnapshot? snapshot, bool canApproach)
     {
-        if (_pendingPlan is not { Work.IsCompleted: true } pending) return;
+        if (_pendingPlan is not { } pending) return;
+        if (!pending.Work.IsCompleted)
+        {
+            if (pending.Generation == _generation && pending.Incumbent.Take() is { } incumbent)
+            {
+                var decision = CheckHandoff(pending.Request, incumbent.Route, speed, snapshot, incumbent.Terrain);
+                RecordPlan(pending.Id, pending.Generation, pending.Request, pending.PreviousDirection, incumbent, decision, now);
+                if (decision == "adopted") AdoptPlan(pending.Id, pending.Request, incumbent);
+            }
+            return;
+        }
         _pendingPlan = null;
         pending.Cancellation.Dispose();
         try
@@ -101,15 +146,17 @@ internal sealed partial class NavigationSurface
     {
         var before = request.Observation?.Displacement ?? request.Encounter?.Displacement;
         var current = _observed.Displacement ?? snapshot?.Displacement;
-        if (before.HasValue != current.HasValue || before?.GlobalSequence != current?.GlobalSequence
-            || before?.ActionId != current?.ActionId
-            || before?.Target != current?.Target || before?.Native != current?.Native)
+        if (!NativeDisplacementObservation.SameMotion(before, current))
             return "displacement-changed";
+        if (!ReferenceEquals(route.Points, _route?.Points) &&
+            !NavigationPlanner.CanReachPlannedLaunch(route, _observed, speed))
+            return "planned-launch-out-of-reach";
 
         var follower = _follower.CopyForPrediction();
         follower.Adopt(route);
         var command = follower.Step(_observed);
-        if (command.Kind == NavigationCommandKind.Replan) return "mechanic-handoff-passed";
+        if (command.Kind == NavigationCommandKind.Replan)
+            return route.ReplanAtEnd ? "escape-prefix-ended" : "mechanic-handoff-passed";
         var plannedSnapshot = ReferenceEquals(route, _route) ? _routeSnapshot : request.Encounter;
         if (!NavigationPlanner.CanStart(route, _observed, command, snapshot, terrain, speed, ReplanInterval.TotalSeconds, plannedSnapshot))
             return "route-start-changed";
@@ -138,7 +185,6 @@ internal sealed partial class NavigationSurface
         if (request.Region != null && _route is { Reason: "attack-approach" } &&
             route.Reason is "region-search" or "region-path-disconnected") return;
         _planDiagnostics = result.Diagnostics;
-        _currentTerrain = result.Terrain;
         _rawPath = result.RawPath;
         if (route.Kind != EncounterRouteKind.Ready)
         {
@@ -147,6 +193,7 @@ internal sealed partial class NavigationSurface
             return;
         }
         _failure = null;
+        _currentTerrain = result.Terrain;
         if (!ReferenceEquals(_route, route))
         {
             _route = route;

@@ -5,7 +5,7 @@ internal static class EncounterPlanningHorizon
     public static double Calculate(in EncounterRouteRequest request)
     {
         var q = request;
-        var distance = Vector2.Distance(q.Position, q.Goal);
+        var distance = q.Snapshot.PositionGoal?.Distance(q.Position) ?? Vector2.Distance(q.Position, q.Goal);
         // A distant duty objective remains the goal preference. Only its local
         // approach matters here; all known activation times still extend the horizon.
         if (q.Snapshot.UsesDutyTerrain)
@@ -16,6 +16,8 @@ internal static class EncounterPlanningHorizon
             if (at != default && at != DateTime.MaxValue)
                 end = Math.Max(end, (at - q.Now).TotalSeconds);
         }
+        if (q.Snapshot.PositionGoal?.Deadline is { } deadline) Include(deadline);
+        foreach (var orbit in q.Snapshot.MovingObstacles) end = Math.Max(end, 2 * orbit.Radius / q.Speed);
         foreach (var hazard in q.Snapshot.Hazards)
         {
             Include(hazard.Activation);

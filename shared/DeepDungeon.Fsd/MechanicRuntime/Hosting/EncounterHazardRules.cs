@@ -1,8 +1,10 @@
-using BossMod;
+using DeepDungeon.MechanicGeometry;
 namespace MasterPlayer.MechanicRuntime;
 
 internal static class EncounterHazardRules
 {
+    internal const float PreferredImpactClearance = .65f;
+
     public static float Clearance(in EncounterHazard hazard, Vector2 position)
     {
         var p = new WPos(position.X, position.Y);
@@ -12,9 +14,25 @@ internal static class EncounterHazardRules
             return -ShapeDistance.Epsilon;
         return distance - hazard.ClearanceMargin;
     }
+
+    internal static bool HasStopClearance(in EncounterHazard hazard, Vector2 point, float center, float radius)
+    {
+        if (!(center >= radius)) return false;
+        if (radius == 0 || hazard.Shape is SDCircle or SDInvertedCircle or SDDonut or SDRect or SDCone or SDHalfPlane)
+            return true;
+        // Some upstream restrictions expose a membership function rather
+        // than a geometric distance. Check the rim using the original rule.
+        foreach (var (x, z) in NavigationGrid.Directions)
+        {
+            float step = x != 0 && z != 0 ? radius * .70710678f : radius;
+            if (!(Clearance(hazard, point + new Vector2(x * step, z * step)) >= 0)) return false;
+        }
+        return true;
+    }
     public static EncounterTransitionResult Evaluate(ReadOnlySpan<EncounterHazard> zones,
         Vector2 from, Vector2 to, double t0, double t1, DateTime now, bool includeStartImpacts = true,
-        ReadOnlySpan<bool> initialExposure = default, bool allowExistingExposure = false)
+        ReadOnlySpan<bool> initialExposure = default, bool allowExistingExposure = false,
+        bool allowTerrainEscape = false, bool allowTerrainStartup = false)
     {
         var duration = t1 - t0;
         var samples = Math.Max(1, Math.Max((int)Math.Ceiling(duration / .05),
@@ -38,7 +56,7 @@ internal static class EncounterHazardRules
                 var v = Vector2.Lerp(from, to, (float)Math.Clamp((activation - t0) / duration, 0, 1));
                 var d = Clearance(zone, v);
                 if (!float.IsFinite(d)) return new(false, 0, 0, startsExposed);
-                var shortfall = Math.Max(0, .65f - zone.ClearanceMargin - d);
+                var shortfall = Math.Max(0, PreferredImpactClearance - zone.ClearanceMargin - d);
                 marginShortfall = Math.Max(marginShortfall, shortfall);
                 marginSquared += shortfall * shortfall;
                 if (d < 0)
@@ -50,6 +68,27 @@ internal static class EncounterHazardRules
             }
             var finish = Math.Min(t1, EncounterHintEvaluator.EndSeconds(zone, now));
             if (activation > finish || finish <= t0) continue;
+            var begin = Math.Max(t0, activation);
+            if (zone.BlocksTerrain && zone.Shape is SDCircle obstacle)
+            {
+                var first = Vector2.Lerp(from, to, (float)((begin - t0) / duration));
+                var last = Vector2.Lerp(from, to, (float)((finish - t0) / duration));
+                var segment = last - first;
+                var offset = obstacle.Center.ToVec2() - first;
+                var lengthSquared = segment.LengthSquared();
+                var projection = Vector2.Dot(offset, segment);
+                var radius = obstacle.Radius + zone.ClearanceMargin;
+                // Escape belongs to a player already covered at observation.
+                // A future closure, sideways detour inward, or new entry is illegal.
+                if (activation <= 0 && offset.LengthSquared() < radius * radius &&
+                    (allowTerrainEscape || !initialExposure.IsEmpty && initialExposure[h]) &&
+                    (lengthSquared > 0 ? projection <= 0 : allowTerrainStartup))
+                    continue;
+                var fraction = lengthSquared > 0 ? Math.Clamp(projection / lengthSquared, 0, 1) : 0;
+                if ((offset - fraction * segment).LengthSquared() < radius * radius)
+                    return new(false, hits, exposure, startsExposed, marginSquared, marginShortfall);
+                continue;
+            }
             var startDistance = Clearance(zone, from);
             if (!float.IsFinite(startDistance)) return new(false, 0, 0, startsExposed);
             // These two distance fields are 1-Lipschitz. If either endpoint
@@ -66,7 +105,6 @@ internal static class EncounterHazardRules
             startsExposed |= coveredStart;
             var exiting = coveredStart && (allowExistingExposure || !initialExposure.IsEmpty && initialExposure[h]);
             var violated = false;
-            var begin = Math.Max(t0, activation);
             for (var i = 0; i <= samples; ++i)
             {
                 var seconds = begin + (finish - begin) * i / samples;

@@ -3,7 +3,7 @@ using System.Diagnostics;
 using System.Linq;
 using System.Numerics;
 using System.Threading;
-using BossMod;
+using DeepDungeon.MechanicGeometry;
 using DeepDungeon.Fsd.Dalamud.Utilities;
 using MasterPlayer.MechanicRuntime;
 
@@ -193,7 +193,6 @@ internal sealed partial class NavigationSurface
                     bossTargetable = s.BossTargetable, bossDead = s.BossDead,
                     hintModule = s.Hints?.ModuleName,
                     keepMoving = s.Hints?.KeepMoving,
-                    pendingKnockback = s.Hints?.PendingKnockback,
                     displacement = Displacement(request.Displacement),
                     receiptDisplacement = Displacement(s.Displacement),
                     knockbacks = s.Knockbacks.Select(k => new {
@@ -214,7 +213,7 @@ internal sealed partial class NavigationSurface
                     hazards = s.Hazards.Select((h, index) => new
                     {
                         index, sourceId = h.SourceId, kind = h.Kind.ToString(), predicted = h.Predicted,
-                        activationUtc = h.Activation, expiresAtUtc = h.ExpiresAt,
+                        blocksTerrain = h.BlocksTerrain, activationUtc = h.Activation, expiresAtUtc = h.ExpiresAt,
                         secondsFromRequest = (h.Activation - request.Now).TotalSeconds,
                         distanceType = h.Shape.GetType().Name,
                         geometry = Geometry(h.Geometry),
@@ -270,7 +269,8 @@ internal sealed partial class NavigationSurface
             result = route == null ? null : new
             {
                 encounter = route.EncounterId, originUtc = route.OriginUtc,
-                kind = route.Kind.ToString(), hits = route.PredictedHits,
+                kind = route.Kind.ToString(), hits = route.PredictedHits, projectedDeath = route.ProjectedDeath,
+                predictedDamage = route.PredictedDamage, unknownDamageHits = route.UnknownDamageHits,
                 exposure = Number(route.Exposure), expanded = route.Expanded, reason = route.Reason,
                 firstMove,
                 points = route.Points.Select(p => new
@@ -343,7 +343,7 @@ internal sealed partial class NavigationSurface
             movementModel = new { acceleration = Number(_observed.Motion.Acceleration) },
             displacementVelocity = Position(_observed.DisplacementVelocity),
             forcedMovement = _observed.ForcedMovement, movementLocked = _observed.MovementLocked,
-            pendingDisplacement = _observed.PendingDisplacement,
+            nativeInputAllowed = _observed.NativeInputAllowed,
             displacement = Displacement(_observed.Displacement ?? s?.Displacement),
             control = new
             {

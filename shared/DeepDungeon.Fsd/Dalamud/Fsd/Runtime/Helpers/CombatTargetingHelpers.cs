@@ -130,7 +130,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Helpers
             return best;
         }
 
-        // Optional BMR arena data is sampled by the caller, not queried inside the object scan.
+        // Encounter arena data is sampled by the caller, not queried inside the object scan.
         public static IBattleChara? PickBossTarget(Vector2 center, Func<IBattleChara, bool>? predicate)
         {
             var player = Service.LocalPlayer;
@@ -176,7 +176,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Helpers
                     global::Dalamud.Game.ClientState.Objects.Enums.BattleNpcSubKind.Combatant ||
                 predicate != null && !predicate(npc)) return false;
             var delta = new Vector2(npc.Position.X - playerPosition.X, npc.Position.Z - playerPosition.Z);
-            // Select across the boss room so BMR can approach an add outside the current spell range.
+            // Select across the boss room so navigation can approach an add outside the current spell range.
             if (delta.LengthSquared() > 60 * 60) return false;
             var native = (Character*)npc.Address;
             return native != null && native->InCombat;

@@ -11,9 +11,7 @@ using NativeGameObject = FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject;
 namespace DeepDungeon.Fsd.Dalamud.Encounter;
 
 /// <summary>
-/// Samples the live game world into the vendored runtime's feed DTOs.
-/// Field semantics follow the MechanicWorldFeed contract (BSD Hosting layer);
-/// the read side uses our own Service facade only.
+/// Samples the framework world and native displacement observations into one encounter frame.
 /// </summary>
 internal static class MechanicWorldSampler
 {
@@ -30,29 +28,38 @@ internal static class MechanicWorldSampler
         return id is 0 or 0xE0000000 || (id >> 56) == 0xFF ? 0 : id;
     }
 
-    public static unsafe MechanicWorldFrame Capture(MechanicCastLocationCache? castLocations, DateTime now,
-        DisplacementTimingTracker? displacements = null)
+    public static unsafe EncounterWorldFrame Capture(MechanicCastLocationCache? castLocations, DateTime now,
+        DisplacementTimingTracker displacements, EncounterEventBuffer eventBuffer)
     {
         var territory = (ushort)Service.ClientState.TerritoryType;
         var localPlayer = Service.LocalPlayer;
-        var incoming = new List<MechanicActorIncomingEffects>();
-        var actors = CaptureActors(incoming, castLocations, now);
+        var player = Id(localPlayer);
+        var events = eventBuffer.Drain(territory, player);
+        var pending = localPlayer != null && (displacements.HasPendingReceipts || HasLocalDisplacement(events, player))
+            ? CapturePendingDisplacements((NativeCharacter*)localPlayer.Address) : [];
+        var actors = CaptureActors(castLocations, now);
         var clocks = new List<MechanicTimelineObservation>();
-        if (displacements is { HasPendingReceipts: true })
+        if (pending.Length != 0)
             foreach (var actor in actors)
-                if (displacements.TryGetTimelineAction(actor.EntityId, out var action, out var sequence)
+                if (displacements.TryGetTimelineAction(pending, events, player, actor.EntityId, out var action, out var sequence)
                     && Service.GameObjects.SearchByEntityId((uint)actor.EntityId) is { } source
                     && MechanicTimelineReader.Capture((NativeCharacter*)source.Address, actor.EntityId, action, sequence, now) is { } clock)
                     clocks.Add(clock);
         var waymarks = new (byte Id, Vector3? Pos)[8];
-        return new(territory, ResolveCfc(territory), Id(localPlayer), Id(Service.TargetManager.Target),
+        return new(now, territory, ResolveCfc(territory), player, Id(Service.TargetManager.Target),
             CaptureParty(localPlayer), waymarks, actors)
-        { IncomingEffects = [.. incoming], ActionTimelines = clocks.ToArray(),
+        { Events = events, PendingDisplacements = pending, ActionTimelines = clocks.ToArray(),
             Displacement = localPlayer == null ? null : DeepDungeon.Fsd.Dalamud.Coord.NativeDisplacementReader.Capture((NativeCharacter*)localPlayer.Address, now) };
     }
 
-    private static unsafe MechanicActorSnapshot[] CaptureActors(List<MechanicActorIncomingEffects> incoming,
-        MechanicCastLocationCache? castLocations, DateTime now)
+    private static bool HasLocalDisplacement(ReadOnlySpan<MechanicFeedEvent> events, ulong player)
+    {
+        foreach (var signal in events)
+            if (signal is MechanicEventActionEffect effect && effect.Displaces(player)) return true;
+        return false;
+    }
+
+    private static unsafe MechanicActorSnapshot[] CaptureActors(MechanicCastLocationCache? castLocations, DateTime now)
     {
         var table = Service.GameObjects;
         var actors = new List<MechanicActorSnapshot>(table.Length);
@@ -158,31 +165,29 @@ internal static class MechanicWorldSampler
                 obj.OwnerId, obj.TargetObjectId, native->FateId, (int)native->RenderFlags, native->EventState,
                 modelState, animState1, animState2, tetherId, tetherTargetId, cast, statuses));
 
-            if (chrNative != null)
-            {
-                var aeh = chrNative->GetActionEffectHandler();
-                if (aeh != null)
-                {
-                    List<MechanicIncomingEffectSlot>? slots = null;
-                    for (var s = 0; s < 32; ++s)
-                    {
-                        ref readonly var entry = ref aeh->IncomingEffects[s];
-                        if (entry.GlobalSequence == 0)
-                            continue;
-                        var raw = new ulong[8];
-                        var effectsCopy = entry.Effects;
-                        var src = (ulong*)&effectsCopy;
-                        for (var j = 0; j < 8; ++j)
-                            raw[j] = src[j];
-                        (slots ??= new(2)).Add(new(s, entry.GlobalSequence, entry.TargetIndex, entry.ActionType,
-                            entry.ActionId, entry.Source, entry.TargetConfirmed, raw));
-                    }
-                    if (slots != null)
-                        incoming.Add(new(id, [.. slots]));
-                }
-            }
         }
         return actors.ToArray();
+    }
+
+    private static unsafe MechanicPendingDisplacement[] CapturePendingDisplacements(NativeCharacter* player)
+    {
+        var handler = player->GetActionEffectHandler();
+        if (handler == null) return [];
+        List<MechanicPendingDisplacement>? pending = null;
+        foreach (ref readonly var entry in handler->IncomingEffects)
+        {
+            if (entry.GlobalSequence == 0 || entry.TargetConfirmed || entry.ActionType != SpellActionType)
+                continue;
+            var copy = entry.Effects;
+            var effects = (ulong*)&copy;
+            for (var i = 0; i < 8; ++i)
+            {
+                if ((byte)effects[i] is not (31 or 32 or 33)) continue;
+                (pending ??= new()).Add(new(entry.GlobalSequence, entry.ActionId, entry.Source.ObjectId));
+                break;
+            }
+        }
+        return pending?.ToArray() ?? [];
     }
 
     private static bool IsGroundTargeted(uint actionId)

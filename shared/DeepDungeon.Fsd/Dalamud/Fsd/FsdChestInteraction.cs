@@ -280,9 +280,11 @@ namespace DeepDungeon.Fsd.Dalamud
 				var dz = chestEvidence.Object.Position.Z - player.pos.Z;
 				if (!GetInteractionRange().Contains(player.pos, chestEvidence.Object.Position))
 					return RejectInteraction(attempt, "horizontal-range-rejected", chestEvidence);
-                if (Runtime.Navigation.CombatPositionNavigation.Sight(player.pos, chestEvidence.Object.Position, out _)
-                    == Runtime.Navigation.CombatSight.Blocked)
+                var sight = Runtime.Navigation.CombatPositionNavigation.Sight(player.pos, chestEvidence.Object.Position, yOffset: 0f, out _);
+                if (sight == Runtime.Navigation.CombatSight.Blocked)
                     return RejectInteraction(attempt, "line-of-sight-blocked", chestEvidence);
+                if (sight == Runtime.Navigation.CombatSight.Unknown)
+                    return WaitForInteraction(attempt, "line-of-sight-unavailable", in snapshot);
 
 				// silver explosion safety
 				if (!CanStart(attempt, attempt.Waypoint))
@@ -497,7 +499,7 @@ namespace DeepDungeon.Fsd.Dalamud
 			var inRange = present && player.present && range.Contains(player.pos, chest.Object.Position);
 			var sightBlocked = present && player.present &&
 				Runtime.Navigation.CombatPositionNavigation.Sight(
-					player.pos, chest.Object.Position, out _)
+					player.pos, chest.Object.Position, yOffset: 0f, out _)
 					== Runtime.Navigation.CombatSight.Blocked;
 			var decision = Observe(attempt, evidence).Decision;
 			var waitingForReply = attempt.EntityId != 0 &&

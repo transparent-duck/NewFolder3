@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using DeepDungeon.Fsd.Dalamud.Items;
+using MasterPlayer.MechanicRuntime;
 
 namespace DeepDungeon.Fsd.Dalamud.GameState
 {
@@ -80,7 +81,7 @@ namespace DeepDungeon.Fsd.Dalamud.GameState
 			{
 				{ 1281, (1, 10) }, { 1282, (11, 20) }, { 1283, (21, 30) }, { 1284, (31, 40) },
 				{ 1285, (41, 50) }, { 1286, (51, 60) }, { 1287, (61, 70) }, { 1288, (71, 80) },
-				{ 1289, (81, 90) }, { 1290, (91, 100) }, { 1333, (1, 1) }
+				{ 1289, (81, 90) }, { 1290, (91, 100) }, { EncounterCatalog.StandalonePt99Territory, (99, 99) }
 			}
 		};
 

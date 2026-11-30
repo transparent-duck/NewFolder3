@@ -79,18 +79,27 @@ readonly record struct PlanScore(int Failures, double Soft, double Travel, doubl
     public double? CompletionSlack { get; init; }
     public double? MinimumChaseClearance { get; init; }
     public bool RecoveryPending { get; init; }
+    public bool PositionGoalPending { get; init; }
     public double ResidenceMarginShortfall { get; init; }
-    public double Display => GeometryFailures * 1e12 + Failures * 1e7 + Soft + Travel * .01;
+    public bool ProjectedDeath { get; init; }
+    public long KnownDamage { get; init; }
+    public int UnknownDamageHits { get; init; }
+    public bool MovedBeforeContactResolved { get; init; }
+    public double Display => GeometryFailures * 1e12 + (ProjectedDeath ? 1e11 : 0) + Failures * 1e7 + Soft + Travel * .01;
     public int CompareTo(PlanScore other)
     {
         var c = GeometryFailures.CompareTo(other.GeometryFailures); if (c != 0) return c;
+        c = ProjectedDeath.CompareTo(other.ProjectedDeath); if (c != 0) return c;
         c = Failures.CompareTo(other.Failures); if (c != 0) return c;
         if (Failures > 0)
         {
+            c = UnknownDamageHits.CompareTo(other.UnknownDamageHits); if (c != 0) return c;
+            c = KnownDamage.CompareTo(other.KnownDamage); if (c != 0) return c;
             c = other.FirstViolation.CompareTo(FirstViolation); if (c != 0) return c;
         }
         c = RecoveryPending.CompareTo(other.RecoveryPending); if (c != 0) return c;
         c = ResidenceMarginShortfall.CompareTo(other.ResidenceMarginShortfall); if (c != 0) return c;
+        c = MovedBeforeContactResolved.CompareTo(other.MovedBeforeContactResolved); if (c != 0) return c;
         if (Failures > 0 || HasStackGoal || other.HasStackGoal)
         {
             c = ImpactMarginShortfall.CompareTo(other.ImpactMarginShortfall); if (c != 0) return c;
@@ -109,6 +118,7 @@ readonly record struct PlanScore(int Failures, double Soft, double Travel, doubl
             c = other.MinimumChaseClearance.GetValueOrDefault().CompareTo(MinimumChaseClearance.GetValueOrDefault());
             if (c != 0) return c;
         }
+        c = PositionGoalPending.CompareTo(other.PositionGoalPending); if (c != 0) return c;
         c = Soft.CompareTo(other.Soft); return c != 0 ? c : Travel.CompareTo(other.Travel);
     }
 }

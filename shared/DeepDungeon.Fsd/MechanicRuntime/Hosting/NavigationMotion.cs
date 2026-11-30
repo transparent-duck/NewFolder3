@@ -40,7 +40,7 @@ public readonly record struct NavigationObservation(Vector2 Position, Vector2 Ve
 {
     public Vector2 DisplacementVelocity { get; init; }
     public bool MovementLocked { get; init; }
-    public bool PendingDisplacement { get; init; }
+    public bool? NativeInputAllowed { get; init; }
     public bool ForcedMovement { get; init; }
     public NativeDisplacementObservation? Displacement { get; init; }
 }
@@ -62,7 +62,7 @@ public sealed class NavigationMotionObserver
     // Endpoint corrections are our own writes, not a forced movement sample.
     public void CorrectPosition(Vector2 position) => _previous = _previous with { Position = position };
     public NavigationObservation Observe(Vector2 position, Vector2 nativeVelocity, bool hasInput,
-        float targetSpeed, DateTime at, bool canCorrect = true, bool pendingKnockback = false, bool movementLocked = false)
+        float targetSpeed, DateTime at, bool canCorrect = true, bool movementLocked = false)
     {
         var dt = (at - _previous.At).TotalSeconds;
         var sampled = _previous.At != default && dt is > .001 and < .1;
@@ -70,17 +70,15 @@ public sealed class NavigationMotionObserver
         var actualVelocity = sampled ? displacement / (float)dt : Vector2.Zero;
         var before = _previous.Velocity.Length(); var speed = nativeVelocity.Length();
         // Position deltas are telemetry only. They do not identify a mechanic.
-        // Pending removal releases the pending hold, not a claimed landing state.
-        var locked = movementLocked;
-        if (sampled && canCorrect && !locked && !pendingKnockback && !_previous.MovementLocked && !_previous.PendingDisplacement)
+        if (sampled && canCorrect && !movementLocked && _previous.CanCorrect)
         {
             var rate = (speed - before) / (float)dt;
             if (hasInput && _hadInput && targetSpeed > speed + .01f && rate > .1f)
             { _acceleration = Blend(_acceleration, rate); ++AccelerationSamples; }
         }
         _hadInput = hasInput;
-        return Current = _previous = new(position, nativeVelocity, at, new(_acceleration), canCorrect && !locked && !pendingKnockback)
-        { DisplacementVelocity = actualVelocity, MovementLocked = locked, PendingDisplacement = pendingKnockback, ForcedMovement = false };
+        return Current = _previous = new(position, nativeVelocity, at, new(_acceleration), canCorrect && !movementLocked)
+        { DisplacementVelocity = actualVelocity, MovementLocked = movementLocked };
     }
     private static float Blend(float previous, float sample) => float.IsFinite(previous) ? previous * .8f + sample * .2f : sample;
 }

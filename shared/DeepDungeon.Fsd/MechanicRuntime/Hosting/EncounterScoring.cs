@@ -13,6 +13,7 @@ internal static class EncounterScoring
     // tolerance through the same rule used by navigation and interaction.
     public static float GoalDistance(in EncounterRouteRequest request, Vector2 point, bool lowerBound = false)
     {
+        if (request.Snapshot.PositionGoal is { } goal) return goal.Distance(point);
         var distance = MathF.Max(0, Vector2.Distance(point, request.Goal) - new NavigationRange(request.GoalRadius).StoppingRadius);
         return request.Region?.Distance(point, distance, lowerBound) ?? distance;
     }
@@ -30,10 +31,10 @@ internal static class EncounterScoring
     public static float GoalCost(in EncounterRouteRequest request, Vector2 point, bool lowerBound = false)
     {
         var cost = GoalDistance(request, point, lowerBound) / request.Speed;
-        var offset = new BossMod.WPos(point.X, point.Y) - request.Snapshot.ArenaCenter;
+        var offset = new DeepDungeon.MechanicGeometry.WPos(point.X, point.Y) - request.Snapshot.ArenaCenter;
         if (!request.Snapshot.Arena.Contains(offset))
             cost += (offset - request.Snapshot.Arena.ClampToBounds(offset)).Length() / request.Speed;
-        if (request.Snapshot.Hints is { } hints)
+        if (request.Snapshot.PositionGoal == null && request.Snapshot.Hints is { } hints)
             foreach (var goal in hints.Goals)
             {
                 var value = goal(new(point.X, point.Y));
@@ -42,16 +43,22 @@ internal static class EncounterScoring
         return cost;
     }
     public static PlanScore StaticScore(in EncounterRouteRequest request, Vector2 endpoint,
-        double travel, double soft, double margin = 0, int failures = 0, double exposure = 0, int geometryFailures = 0) =>
+        double travel, double soft, double margin = 0, int failures = 0, double exposure = 0, int geometryFailures = 0,
+        bool positionGoalContact = false) =>
         Score(request, new() { P = endpoint, Travel = travel, Soft = soft, ImpactMarginShortfall = margin,
-            Failures = failures, Exposure = exposure, GeometryFailures = geometryFailures }, true, false);
+            Failures = failures, Exposure = exposure, GeometryFailures = geometryFailures, PositionGoalContact = positionGoalContact }, true, false);
     public static PlanScore Score(in EncounterRouteRequest request, EncounterForecastState s, bool terminal, bool history)
     {
         var soft = s.Soft;
-        if (terminal) soft += GoalCost(request, s.P) * request.Speed * 10;
+        if (terminal && !s.PositionGoalContact) soft += GoalCost(request, s.P) * request.Speed * 10;
         var score = new PlanScore(s.Failures, soft, s.Travel, s.ImpactMarginShortfall, s.GeometryFailures, s.Exposure)
         {
             FirstViolation = s.FirstViolation,
+            ProjectedDeath = s.RemainingHealth is <= 0,
+            KnownDamage = (request.Snapshot.DamageBudget - s.RemainingHealth).GetValueOrDefault(),
+            UnknownDamageHits = s.UnknownDamageHits,
+            MovedBeforeContactResolved = s.MovedBeforeContactResolved,
+            PositionGoalPending = terminal && request.Snapshot.PositionGoal != null && !s.PositionGoalContact,
             HasStackGoal = request.Snapshot.Hints is { StackGoals.Length: > 0 },
             StackDistance = s.StackCost,
             MinimumChaseClearance = double.IsFinite(s.MinimumChaseClearance) ? s.MinimumChaseClearance : null

@@ -30,6 +30,28 @@ public readonly record struct NavigationClearance(float BodyRadius, float Tracki
     // for testing a continuous obstacle against cell centers instead.
     public int WholeCellBorder(float pixelSize, float bakedBodyRadius) =>
         (int)MathF.Ceiling((MathF.Max(0, BodyRadius - bakedBodyRadius) + TrackingTolerance) / pixelSize + .5f);
+
+    public static byte[] ExpandBlockedCells(byte[] centers, int stride, int height)
+    {
+        // FSD admits every point in a free cell. Dilate by the caller's border
+        // to cover cell extent, follower tolerance and any unbaked body radius.
+        // Do this once per loaded base map, before current-floor door overlays.
+        var result = new byte[centers.Length];
+        Array.Fill(result, (byte)0xff);
+        for (int y = 1; y < height - 1; ++y)
+            for (int x = 0; x < stride; ++x)
+            {
+                int i = y * stride + x;
+                int column = centers[i - stride] | centers[i] | centers[i + stride];
+                int before = x == 0 ? 0xff :
+                    centers[i - stride - 1] | centers[i - 1] | centers[i + stride - 1];
+                int after = x + 1 == stride ? 0xff :
+                    centers[i - stride + 1] | centers[i + 1] | centers[i + stride + 1];
+                result[i] = (byte)(column | (column << 1) | (column >> 1)
+                    | ((before & 1) << 7) | ((after & 0x80) >> 7));
+            }
+        return result;
+    }
 }
 
 /// <summary>Shared conservative supercover, including grid lines and corner ties.</summary>

@@ -1,5 +1,4 @@
-using BossMod;
-using static BossMod.Components.GenericKnockback;
+using DeepDungeon.MechanicGeometry;
 
 namespace MasterPlayer.MechanicRuntime;
 
@@ -27,15 +26,40 @@ public sealed class DisplacementTimingTracker
         public bool NativeSeen;
     }
 
-    public bool TryGetTimelineAction(ulong caster, out uint action, out uint sequence)
+    public bool TryGetTimelineAction(ReadOnlySpan<MechanicPendingDisplacement> pending,
+        ReadOnlySpan<MechanicFeedEvent> events, ulong player, ulong caster, out uint action, out uint sequence)
     {
+        action = sequence = 0;
         foreach (var receipt in _receipts)
-            if (receipt.Prediction.Source.ActorID == caster && !receipt.NativeSeen)
-            { action = receipt.Prediction.Source.ActionID; sequence = receipt.Sequence; return true; }
-        action = sequence = 0; return false;
+        {
+            if (receipt.Prediction.Source.ActorID != caster || receipt.NativeSeen || !IsPending(receipt, pending))
+                continue;
+            // The actor has only one readable animation clock. Two live
+            // receipts on the same source cannot both identify that clock.
+            if (action != 0) return false;
+            action = receipt.Prediction.Source.ActionID;
+            sequence = receipt.Sequence;
+        }
+        foreach (var signal in events)
+        {
+            if (signal is not MechanicEventActionEffect effect || effect.CasterId != caster || !effect.Displaces(player) ||
+                !pending.Contains(new MechanicPendingDisplacement(effect.GlobalSequence, effect.ActionId, caster))) continue;
+            if (action == effect.ActionId && sequence == effect.GlobalSequence) continue;
+            if (action != 0) return false;
+            action = effect.ActionId;
+            sequence = effect.GlobalSequence;
+        }
+        return action != 0;
     }
 
-    internal void ObserveFrame(MechanicWorldFrame frame, DateTime now)
+    private static bool IsPending(Receipt receipt, ReadOnlySpan<MechanicPendingDisplacement> pending)
+    {
+        var key = new MechanicPendingDisplacement(receipt.Sequence,
+            receipt.Prediction.Source.ActionID, receipt.Prediction.Source.ActorID);
+        return pending.Contains(key);
+    }
+
+    internal void ObserveFrame(EncounterWorldFrame frame, DateTime now)
     {
         if (_territory != frame.Territory || _player != frame.LocalPlayerId)
         { _forecasts.Clear(); _receipts.Clear(); }
@@ -51,45 +75,64 @@ public sealed class DisplacementTimingTracker
         }
     }
 
-    internal void ObserveEffect(MechanicEventActionEffect packet, ActorCastEvent action, WorldState world)
+    internal void ObserveEffect(MechanicEventActionEffect packet, MechanicActorSnapshot caster, Vector2 playerPosition)
     {
-        if (!_forecasts.TryGetValue((packet.CasterId, packet.ActionId), out var forecast)) return;
+        if (packet.ActionType != 1 || !_forecasts.TryGetValue((packet.CasterId, packet.ActionId), out var forecast)) return;
         if (packet.ReceivedAt == default) return;
-        var player = world.Party.Player();
-        if (player == null) return;
-        foreach (var target in action.Targets)
+        foreach (var target in packet.Targets)
         {
-            if (target.ID != _player) continue;
-            foreach (ref readonly var effect in target.Effects.ValidEffects())
+            if (target.Id != _player) continue;
+            foreach (var raw in target.RawEffects)
             {
-                if (effect.Type != ActionEffectType.Knockback) continue;
-                var row = Service.LuminaGameData.GetExcelSheet<Lumina.Excel.Sheets.Knockback>()?.GetRowOrDefault(effect.Value);
-                if (row is not { Speed: > 0 } data) continue;
-                var distance = data.Distance + effect.Param0;
-                var received = packet.ReceivedAt != default ? packet.ReceivedAt : world.CurrentTime;
+                uint rowId = (ushort)(raw >> 48);
+                float distance, speed, minimum = forecast.Source.MinDistance;
+                var feet = packet.LocalPosition ?? playerPosition;
+                bool pull = (byte)raw is 32 or 33;
+                if (pull)
+                {
+                    var row = MechanicRuntimeEnvironment.GameData.GetExcelSheet<Lumina.Excel.Sheets.Attract>()?.GetRowOrDefault(rowId)
+                        ?? throw new System.IO.InvalidDataException($"Missing Attract row {rowId} for action {packet.ActionId}.");
+                    if (row is not { Speed: > 0 } data || forecast.Source.Kind != DisplacementKind.TowardsOrigin) continue;
+                    distance = data.MaxDistance;
+                    speed = data.Speed;
+                    minimum = data.MinRemainingDistance + (data.UseDistanceBetweenHitboxes ? forecast.HitboxRadius + caster.HitboxRadius : 0);
+                }
+                else if ((byte)raw == 31)
+                {
+                    var row = MechanicRuntimeEnvironment.GameData.GetExcelSheet<Lumina.Excel.Sheets.Knockback>()?.GetRowOrDefault(rowId)
+                        ?? throw new System.IO.InvalidDataException($"Missing Knockback row {rowId} for action {packet.ActionId}.");
+                    if (row is not { Speed: > 0 } data) continue;
+                    distance = data.Distance + (byte)(raw >> 8);
+                    speed = data.Speed;
+                }
+                else continue;
+                var received = packet.ReceivedAt;
                 var source = forecast.Source;
-                var casterOid = world.Actors.Find(packet.CasterId)?.OID ?? 0;
-                var timelineKey = casterOid != 0 ? KnockbackMotionData.GetTimelineKey(packet.ActionId, casterOid) : forecast.Timing.TimelineKey;
+                if (forecast.OriginFollowsCaster) source = source with { Origin = EncounterChaseSequence.Position(caster) };
+                var travelled = pull ? Math.Clamp((new WPos(feet.X, feet.Y) - source.Origin).Length() - minimum, 0, distance) : distance;
+                var timelineKey = caster.OID != 0 ? KnockbackMotionData.GetTimelineKey(packet.ActionId, caster.OID) : forecast.Timing.TimelineKey;
                 var confirmed = forecast with
                 {
                     Source = new(source.Origin, distance, received, source.Shape, source.Direction,
-                        source.Kind, source.MinDistance, source.SafeWalls, source.ActorID,
+                        source.Kind, minimum, source.SafeWalls, source.ActorID,
                         source.IgnoreImmunes, packet.ActionId, true),
+                    PullSpeed = pull ? speed : 0,
                     Timing = new(KnockbackMotionData.ApplicationDelay(timelineKey) ?? double.PositiveInfinity,
-                        (double)distance / data.Speed, packet.ActionId, data.RowId, TimelineKey: timelineKey)
+                        (double)travelled / speed, packet.ActionId, rowId, TimelineKey: timelineKey)
                 };
                 if (_receipts.Any(r => r.Sequence == packet.GlobalSequence && r.Prediction.Source.ActorID == packet.CasterId)) continue;
                 if (_receipts.Count == 32) _receipts.RemoveAt(0);
                 _receipts.Add(new(confirmed, packet.GlobalSequence, received,
-                    packet.LocalPosition ?? new(player.Position.X, player.Position.Z), confirmed.Timing.Duration,
+                    feet, confirmed.Timing.Duration,
                     packet.Timeline, forecast.Source.Activation));
             }
         }
     }
 
     internal (KnockbackPrediction[] Forecasts, NativeDisplacementObservation? Current) Capture(
-        EncounterPlanningSnapshot snapshot, KnockbackPrediction[] forecasts)
+        EncounterPlanningSnapshot snapshot, ReadOnlySpan<MechanicPendingDisplacement> pending)
     {
+        var forecasts = snapshot.Knockbacks;
         var now = snapshot.CapturedAt;
         foreach (ref readonly var forecast in forecasts.AsSpan())
             if (forecast.Source.ActionID != 0)
@@ -115,8 +158,8 @@ public sealed class DisplacementTimingTracker
                     GlobalSequence = receipt.Sequence, ReceivedAt = receipt.Received };
                 continue;
             }
-            if (current != null || receipt.NativeSeen || !receipt.Prediction.Timing.Available
-                || snapshot.Hints?.PendingKnockback != true) continue;
+            if (_native != null || receipt.NativeSeen || !receipt.Prediction.Timing.Available
+                || !IsPending(receipt, pending)) continue;
             if (receipt.Timeline is not { } timeline) continue;
             if (!float.IsFinite(timeline.Speed) || timeline.Speed <= 0) continue;
             var remainingTicks = receipt.Prediction.Timing.ApplicationDelay * 30 - timeline.Timestamp;
@@ -124,9 +167,9 @@ public sealed class DisplacementTimingTracker
             // can identify the resulting active motion, not another timer.
             if (remainingTicks <= 0) continue;
             var begins = timeline.ObservedAt.AddSeconds(remainingTicks / (30 * timeline.Speed));
-            if (begins <= now) continue;
+            if (begins <= now || current is { } earlier && earlier.MovementStart <= begins) continue;
             var to = EncounterDisplacement.Project(snapshot, receipt.Prediction, receipt.Feet, default);
-            current = new(to, now, begins, receipt.Duration, 0, receipt.Prediction.Source.Distance,
+            current = new(to, now, begins, receipt.Duration, 0, receipt.Prediction.PullSpeed > 0 ? Vector2.Distance(receipt.Feet, to) : receipt.Prediction.Source.Distance,
                 false, receipt.Prediction.Source.ActionID, receipt.Sequence, receipt.Received);
         }
         // A received event supersedes only the same caster/action forecast.

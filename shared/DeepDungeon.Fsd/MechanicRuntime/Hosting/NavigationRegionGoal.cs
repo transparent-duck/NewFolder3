@@ -39,7 +39,7 @@ public sealed class NavigationRegionGoal(
     Func<Vector3, Vector3, float, float, bool?> canStand,
     Func<Vector3, Vector3, float, float>? horizontalRadiusSquared = null)
 {
-    private const float StandClearance = NavigationFollower.Arrival + .01f;
+    private const float StandClearance = NavigationRange.MovementTolerance;
     private const double SearchSliceMilliseconds = 5;
     private readonly GridAStar.Search _search = new();
     private readonly List<Vector3> _points = new(), _rejected = new();
@@ -129,6 +129,8 @@ public sealed class NavigationRegionGoal(
     {
         foreach (var rejected in _rejected)
             if (NavigationRange.Point.Contains(rejected, point)) return false;
+        if (clearance > 0 && _terrain is { } terrain && !NavigationGrid.CanStopAt(terrain, point))
+            return false;
         return canStand(point, target, range, clearance);
     }
 
@@ -140,8 +142,8 @@ public sealed class NavigationRegionGoal(
         if (!ReferenceEquals(map?.Topology, _terrain?.Topology))
         {
             Invalidate();
-            _terrain = map;
         }
+        _terrain = map;
         if (Exhaustion is { } exhausted && !exhausted.AppliesTo(map, player, Target, _sightOffset))
         {
             Exhaustion = null;

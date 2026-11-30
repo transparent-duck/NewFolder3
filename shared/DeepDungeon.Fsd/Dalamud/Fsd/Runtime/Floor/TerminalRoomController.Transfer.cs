@@ -5,6 +5,7 @@ using FFXIVClientStructs.FFXIV.Client.Game.InstanceContent;
 using global::Dalamud.Game.ClientState.Conditions;
 using global::Dalamud.Game.ClientState.Objects.Enums;
 using global::Dalamud.Game.ClientState.Objects.Types;
+using MasterPlayer.MechanicRuntime;
 
 namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor;
 
@@ -15,7 +16,8 @@ internal sealed partial class TerminalRoomController
 
     public unsafe bool TryUpdatePt99ResultTransfer(InstanceContentDeepDungeon* dd)
     {
-        if (!Pt99TransitionPolicy.CanApproach(dd->DeepDungeonId, dd->Floor,
+        if (Service.ClientState.TerritoryType == EncounterCatalog.StandalonePt99Territory ||
+            !Pt99TransitionPolicy.CanApproach(dd->DeepDungeonId, dd->Floor,
             Service.Condition[ConditionFlag.InCombat], _ctx.Duty.PassageOpen)) return false;
         var now = DateTime.UtcNow;
         if (now < _terminalTransferNextTick) return _terminalTransferStarted != default;

@@ -1,6 +1,4 @@
 using System;
-using System.Collections.Concurrent;
-using System.Threading;
 using Dalamud.Hooking;
 using FFXIVClientStructs.FFXIV.Client.Game.Network;
 using MasterPlayer.MechanicRuntime;
@@ -13,14 +11,11 @@ internal sealed unsafe class MechanicMapEffectCapture : IDisposable
 {
     private delegate void ProcessMapEffect(void* framework, MapEffectPacket* packet);
     private readonly Hook<ProcessMapEffect> _hook;
-    private readonly ConcurrentQueue<(byte Index, uint State)> _pending = new();
-    private int _count;
-    private ushort _territory;
-    private long _dropped, _reportedDropped;
-    public string? Failure { get; private set; }
+    private readonly EncounterEventBuffer _events;
 
-    public MechanicMapEffectCapture()
+    public MechanicMapEffectCapture(EncounterEventBuffer events)
     {
+        _events = events;
         // Installed CN executable: unique executable match at RVA B82D60.
         // RCX=framework, RDX=packet; reads index+8, low+4 and high+6.
         // FFCS HandleMapEffectPacket aliases the replay dispatcher on this SDK.
@@ -36,43 +31,10 @@ internal sealed unsafe class MechanicMapEffectCapture : IDisposable
         try
         {
             if (packet == null) return;
-            if (Interlocked.Increment(ref _count) > 512)
-            {
-                Interlocked.Decrement(ref _count);
-                Interlocked.Increment(ref _dropped);
-                return;
-            }
-            _pending.Enqueue((packet->Index, packet->State | ((uint)packet->TimelineIndex << 16)));
+            _events.Add(new MechanicEventMapEffect(packet->Index, packet->State | ((uint)packet->TimelineIndex << 16)));
         }
         finally { _hook.Original(framework, packet); }
     }
 
-    public void Drain(MechanicWorldFeed feed, ushort territory, bool loggedIn)
-    {
-        var discard = !loggedIn || territory != _territory;
-        if (discard)
-        {
-            Failure = null;
-            _reportedDropped = Interlocked.Read(ref _dropped);
-        }
-        _territory = territory;
-        while (_pending.TryDequeue(out var next))
-        {
-            Interlocked.Decrement(ref _count);
-            if (!discard) feed.ApplyEvent(new MechanicEventMapEffect(next.Index, next.State));
-        }
-        var dropped = Interlocked.Read(ref _dropped);
-        if (dropped != _reportedDropped)
-        {
-            _reportedDropped = dropped;
-            Failure = $"MapEffect capture lost events (count={dropped}).";
-            Service.Log.Warning($"[Encounter] map capture dropped events: {dropped}");
-        }
-    }
-
-    public void Dispose()
-    {
-        _hook.Dispose();
-        while (_pending.TryDequeue(out _)) Interlocked.Decrement(ref _count);
-    }
+    public void Dispose() => _hook.Dispose();
 }

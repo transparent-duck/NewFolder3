@@ -1,4 +1,4 @@
-using BossMod;
+using DeepDungeon.MechanicGeometry;
 
 namespace MasterPlayer.MechanicRuntime;
 
@@ -8,6 +8,7 @@ public sealed class StackPositionGoal(WPos[] members, float radius, int maximum,
     DateTime activation, bool holding)
 {
     public DateTime Activation => activation;
+    internal bool HasFixedCenter => !holding;
     // Among legal positions, an extra covered ally always outranks a margin
     // improvement. Inside a common coverage tier prefer its most central point.
     public float Cost(in WPos point)
