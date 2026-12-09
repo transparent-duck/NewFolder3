@@ -15,6 +15,7 @@ public sealed record FarmingPlan(
         FarmingMode.HoardDiscovery => "寶藏發現成就",
         _ => "死靈術士"
     };
+    public bool ContinueOnFailure { get; init; }
     public uint DungeonId { get; init; } = 4;
     public int MaxFloor => DungeonId == 1 ? 200 : 100;
     public int TerminalEntryFloor => MaxFloor - 9;

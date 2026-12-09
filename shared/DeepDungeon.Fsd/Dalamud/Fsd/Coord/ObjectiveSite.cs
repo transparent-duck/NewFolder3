@@ -22,6 +22,7 @@ internal enum ObjectiveSiteKind
                       // to the combat chase supply; done = quota cleared
     Roam,             // pseudo-site: patrol stale rooms when the pool is dry
     RoomProbe,        // unexplored-room prior probe
+    BandedHoard,
     PassageSearch,    // visit an area to observe the currently unloaded exit
 }
 

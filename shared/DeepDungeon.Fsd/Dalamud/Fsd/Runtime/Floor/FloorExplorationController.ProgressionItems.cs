@@ -99,7 +99,7 @@ internal sealed partial class FloorExplorationController
             return false;
         }
 
-        if (CurrentInteractionAttempt is { PendingGoldOvercapSlotIndex: not null } or { PendingSilverOvercapStoneRowId: not null })
+        if (ActiveChest is { PendingGoldOvercapSlotIndex: not null } or { PendingSilverOvercapStoneRowId: not null })
         {
             RecordProgressionItemDecision(dd, snapshot, decision, clearStone, "chest-overcap-pending");
             return false;

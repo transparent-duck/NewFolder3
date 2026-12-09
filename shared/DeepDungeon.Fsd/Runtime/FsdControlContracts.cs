@@ -27,7 +27,10 @@ public sealed record FsdFarmingRequest(
     bool Infinite,
     FarmingTargets Targets,
     FsdStartRequest? Checkpoint = null,
-    uint DungeonId = 4);
+    uint DungeonId = 4)
+{
+    public bool ContinueOnFailure { get; init; }
+}
 
 /// <summary>Typed control outcome; diagnostic payloads retain their existing bridge schema.</summary>
 public sealed record FsdControlResult(

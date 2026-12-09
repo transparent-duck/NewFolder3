@@ -15,17 +15,15 @@ internal sealed partial class FloorExplorationController
         if (ctx.HarvestComplete || ctx.AttemptAborted) return true;
         if (ctx.FarmingPlan.Mode == FarmingMode.HoardDiscovery)
         {
-            // A spawned banded coffer proves discovery. Opening it and clearing the boss are separate events.
-            var evidence = this.ObjectEvidence.Current;
-            if (evidence?.Available == true && BandedChestLocator.TryFindNearestToPlayer(evidence, out var found) && found.HasValue)
+            var projection = ctx.Knowledge.Floor?.HoardProjection ?? default;
+            if (projection.Fact is HoardFact.Revealed or HoardFact.Acquired)
             {
                 ctx.HoardDiscoveries++;
                 ctx.HarvestComplete = true;
             }
-            else if (ctx.Knowledge.Floor is { ChatSaysNoHoard: true, ChatSaysHoard: false,
-                         ExactHoardPosition: null })
+            else if (projection.Fact == HoardFact.ConfirmedAbsent)
                 ctx.HarvestComplete = true;
-            else if (HarvestWorkResolved(ctx!))
+            else if (projection is { Fact: HoardFact.Unknown, SearchStatus: HoardSearchStatus.Exhausted })
             {
                 // Candidate exhaustion without authoritative absence is unknown, never a confirmed empty round.
                 ctx.AttemptAborted = true;
@@ -58,7 +56,7 @@ internal sealed partial class FloorExplorationController
         var fk = ctx.Knowledge.Floor;
         return fk?.WorkDecisionInitialized == true &&
             fk.SearchObligationsResolved && fk.RequiredWorkRemaining == 0 &&
-            fk.PendingWorkCount == 0;
+            fk.DeferredRequiredChestCount == 0 && fk.PendingWorkCount == 0;
     }
 
 }

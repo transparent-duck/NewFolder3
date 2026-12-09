@@ -224,11 +224,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
                     continue;
                 }
 
-				int candidateRoom = RoomGraph.GetRoomIndexForPosition(
-					dd,
-					bnpc.Position,
-					normalGraph.ReachableRooms,
-					-1);
+				int candidateRoom = RoomGraph.GetRoomIndexForPosition(normalGraph.GetCompleteCenters(dd), bnpc.Position);
 				if (candidateRoom < 0)
 				{
 					foundUnboundHostile = true;
@@ -282,11 +278,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 				return false;
 			}
 
-			int targetRoomIndex = RoomGraph.GetRoomIndexForPosition(
-				dd,
-				targetPosition,
-				normalGraph.ReachableRooms,
-				-1);
+			int targetRoomIndex = RoomGraph.GetRoomIndexForPosition(normalGraph.GetCompleteCenters(dd), targetPosition);
 			if (targetRoomIndex < 0)
 				return false;
 

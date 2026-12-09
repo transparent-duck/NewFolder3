@@ -32,10 +32,6 @@ internal sealed class ObjectiveSiteDriver : IDisposable
     private string _committedKey = "";
     private SiteWorkToken _committedToken;
     private long _lastRebuildMs;
-    private ObjectiveSiteSource.ObjectiveSiteFilter _filter =
-        new(OpenBronze: true, OpenSilver: true, OpenGold: true,
-            Banded: true, HuntMobs: true, ProbeRooms: true, Exit: true);
-
     // ---- knowledge-driven mode ----
     private DetailedMapRunSnapshot? _map;
     private RunKnowledge? _knowledge;
@@ -57,6 +53,7 @@ internal sealed class ObjectiveSiteDriver : IDisposable
     // Floor-level geometry: anchors, legal rooms, pairwise room paths and
     // the distance estimator are built ONCE per floor — never per rebuild.
     private long _geometryGeneration = -1;
+    private long _retryRoomPathsAtMs;
     private RoomSitePlanner.RoomDistanceEstimator? _dist;
     private readonly Dictionary<(int From, int To), List<int>?> _roomPaths = new();
     private bool _routePassageOpen;
@@ -80,7 +77,8 @@ internal sealed class ObjectiveSiteDriver : IDisposable
     /// meaningful action in progress (dwell/interaction), false during
     /// plain travel.</summary>
     internal bool CommitProtected { get; set; }
-    internal bool KnowledgeHoardAcquired => _knowledge?.Floor?.HoardAcquired == true;
+    internal FloorKnowledge Floor => _knowledge!.Floor!;
+    private bool _silverSafe;
     internal string? BlockedWorkReason { get; private set; }
     internal bool PassageSearchExhausted { get; private set; }
 
@@ -131,24 +129,18 @@ internal sealed class ObjectiveSiteDriver : IDisposable
         Head = null;
     }
 
-    internal void Configure(
-        ObjectiveSiteSource.ObjectiveSiteFilter filter)
-    {
-        _filter = filter;
-    }
-
     /// <summary>Bind the knowledge-driven normal path: the run-pinned map
     /// snapshot (never DetailedMapCatalogManager.Active), the shared run
     /// knowledge, the mode policy, the authoritative passage-open state
     /// (duty flag, not object-range actors), and decision telemetry.</summary>
-    private Func<ChestInteractionAttempt, bool>? _canClearChestOvercap;
+    private Func<ChestEntry, bool>? _canClearChestOvercap;
 
     internal void ConfigureWork(
         DetailedMapRunSnapshot map,
         RunKnowledge knowledge,
         Func<FloorWorkPolicy> policy,
         Action<string, object> record,
-        Func<ChestInteractionAttempt, bool> canClearChestOvercap)
+        Func<ChestEntry, bool> canClearChestOvercap)
     {
         _map = map;
         _knowledge = knowledge;
@@ -168,6 +160,7 @@ internal sealed class ObjectiveSiteDriver : IDisposable
         if (ReferenceEquals(_normalGraph, graph))
             return;
         _normalGraph = graph;
+        _retryRoomPathsAtMs = 0;
         _geometryGeneration = -1;   // legal rooms re-derive on next build
         _modelFloor = null;         // and the model shares that universe
     }
@@ -187,21 +180,27 @@ internal sealed class ObjectiveSiteDriver : IDisposable
     /// pairwise room paths + the distance estimator, built once per floor
     /// generation. Saved paths live in a dictionary — no dd pointer is
     /// captured by the cached estimator.</summary>
-    private unsafe void EnsureGeometry(InstanceContentDeepDungeon* dd, FloorKnowledge fk)
+    private unsafe string? GeometryUnavailable(InstanceContentDeepDungeon* dd, FloorKnowledge fk)
     {
         if (_geometryGeneration == fk.Generation && _dist != null)
-            return;
-        _geometryGeneration = fk.Generation;
+            return null;
+        var centers = _normalGraph?.GetCompleteCenters(dd);
+        if (centers == null)
+        {
+            _dist = null;
+            return "等待本層可達房間中心齊備。";
+        }
+        const string missingPath = "等待本層可達房間之間的連接資料。";
+        if (Environment.TickCount64 < _retryRoomPathsAtMs) return missingPath;
         _anchors.Clear();
         _rooms.Clear();
         // Geometry universe = this floor's actual room graph — the layout
         // centers table spans more rooms than the generated floor has.
-        foreach (var r in _normalGraph!.ReachableRooms)
-            if (MapPos.TryGetRoomCenter(dd, r, out var c))
-            {
-                _anchors.Add((r, c));
-                _rooms.Add(r);
-            }
+        foreach (var (room, center) in centers)
+        {
+            _anchors.Add((room, center));
+            _rooms.Add(room);
+        }
         _roomPaths.Clear();
         foreach (var a in _rooms)
             foreach (var b in _rooms)
@@ -209,11 +208,18 @@ internal sealed class ObjectiveSiteDriver : IDisposable
                 if (a == b)
                     continue;
                 var route = new List<int>();
-                _roomPaths[(a, b)] = RoomGraph.TryBuildRoomRoute(dd, a, b, route)
-                    ? route : null;
+                if (!RoomGraph.TryBuildRoomRoute(dd, a, b, route))
+                {
+                    _dist = null;
+                    _retryRoomPathsAtMs = Environment.TickCount64 + 1500;
+                    return missingPath;
+                }
+                _roomPaths[(a, b)] = route;
             }
-        _dist = new RoomSitePlanner.RoomDistanceEstimator(_anchors,
+        _geometryGeneration = fk.Generation;
+        _dist = new RoomSitePlanner.RoomDistanceEstimator(centers,
             (a, b) => _roomPaths.TryGetValue((a, b), out var p) ? p : null);
+        return null;
     }
 
     internal static string SiteKey(in ObjectiveSite s) =>
@@ -251,17 +257,27 @@ internal sealed class ObjectiveSiteDriver : IDisposable
             return;
         }
 
-        var nowMs = Environment.TickCount64;
-        int stoneCount = _chestCapacity.Count == 0 ? -1 : SiteSearchBoundary.ReadStoneCount(dd);
-        foreach (var (key, capacity) in _chestCapacity)
+        if (GeometryUnavailable(dd, fk) is { } reason)
         {
-            var (attempt, wasBlocked) = capacity;
-            bool blocked = !(attempt.PendingGoldOvercapSlotIndex is { } slot && _knowledge.GetPomanderStock(slot) < 3) &&
-                !(attempt.PendingSilverOvercapStoneRowId.HasValue && stoneCount is >= 0 and < 3) &&
-                _canClearChestOvercap?.Invoke(attempt) != true;
-            if (wasBlocked == blocked) continue;
-            _chestCapacity[key] = (attempt, blocked);
             _routeDirty = true;
+            _routeWork.Clear();
+            _sites.Clear();
+            CommitHead(null);
+            BlockedWorkReason = Status = reason;
+            return;
+        }
+        var nowMs = Environment.TickCount64;
+        bool silverSafe = FsdChestInteraction.SilverSafe;
+        if (_silverSafe != silverSafe) { _silverSafe = silverSafe; _routeDirty = true; }
+        foreach (var entry in fk.ChestLedger.Entries.Values)
+        {
+            if (entry.PendingGoldOvercapSlotIndex is { } slot && _knowledge.GetPomanderStock(slot) < 3)
+                entry.PendingGoldOvercapSlotIndex = null;
+            if (entry.PendingSilverOvercapStoneRowId.HasValue && SiteSearchBoundary.ReadStoneCount(dd) is >= 0 and < 3)
+                entry.PendingSilverOvercapStoneRowId = null;
+            bool blocked = (entry.PendingGoldOvercapSlotIndex.HasValue || entry.PendingSilverOvercapStoneRowId.HasValue) &&
+                _canClearChestOvercap?.Invoke(entry) != true;
+            if (blocked != entry.CapacityBlocked) { entry.CapacityBlocked = blocked; _routeDirty = true; }
         }
         var playerRoom = RoomGraph.GetLocalPlayerRoomIndex(dd);
         var dirty = _routeDirty
@@ -274,7 +290,8 @@ internal sealed class ObjectiveSiteDriver : IDisposable
             _failureOriginRoom = playerRoom;
             foreach (var key in _failedWorkKeys.Where(item =>
                          item.Value.Failure == FailureKind.Unreachable &&
-                         item.Value.Kind is ObjectiveSiteKind.Candidate or ObjectiveSiteKind.RoomProbe or ObjectiveSiteKind.PassageSearch)
+                         item.Value.Exhaustion == null && item.Value.Kind is (ObjectiveSiteKind.Candidate or ObjectiveSiteKind.RoomProbe or
+                             ObjectiveSiteKind.PassageSearch or ObjectiveSiteKind.BandedHoard or ObjectiveSiteKind.ConfirmedChest or ObjectiveSiteKind.Hoard))
                          .Select(item => item.Key).ToArray())
                 dirty |= _failedWorkKeys.Remove(key);
         }
@@ -357,6 +374,9 @@ internal sealed class ObjectiveSiteDriver : IDisposable
             productive = _routeProductive,
             passageOpen = _routePassageOpen,
             resolved = _routeResolved,
+            hoardFact = fk.HoardProjection.Fact.ToString(),
+            hoardSearch = fk.HoardProjection.SearchStatus.ToString(),
+            deferredRequiredChests = fk.DeferredRequiredChestCount,
             // pooled-profile telemetry: membership availability, the
             // deterministic unranked fill count and whether point
             // probabilities carry a real floor estimate.
@@ -407,14 +427,13 @@ internal sealed class ObjectiveSiteDriver : IDisposable
 
         // Floor geometry (anchors, legal rooms, pairwise paths, distance
         // estimator) is built once per floor generation, not per rebuild.
-        EnsureGeometry(dd, fk);
         var dist = _dist!;
         List<int>? roomRoute(int a, int b) => dist.RouteBetween(a, b);
 
         // Exact reveal position through the existing resolver — not
         // GeneratePlan: only the state is needed here.
         var exact = fk.ExactHoardPosition;
-        var exactRoom = fk.ExactHoardRoomIndex;
+        int? exactRoom = fk.ExactHoardRoomIndex is >= 0 ? fk.ExactHoardRoomIndex : null;
         if (exact.HasValue && exactRoom == null && dist.RoomOf(exact.Value) is var er0 && er0 >= 0)
             exactRoom = er0;
 
@@ -457,12 +476,12 @@ internal sealed class ObjectiveSiteDriver : IDisposable
         DeepDungeonFloorsetTracker.TryGetCurrentFloorsetState(
             dd->Floor, out var floorsetState);
         var opportunity = FloorsetHoardDistributionPolicy.Decide(floorsetState, dd->Floor);
-        var state = HoardEvidencePolicy.Resolve(new HoardEvidenceSnapshot
+        var evidenceState = HoardEvidencePolicy.Resolve(new HoardEvidenceSnapshot
         {
             BandedEnabled = policy.SearchHoard,
             HoardOpenedThisFloor = fk.HoardAcquired,
             ChatSaysNoHoard = fk.ChatSaysNoHoard,
-            ExactHoardObserved = exact.HasValue || fk.ObservedBandedPositions.Count > 0,
+            ExactHoardObserved = exact.HasValue || fk.HoardRevealed,
             InheritedNoHoardInferred = fk.InheritedNoHoardInferred,
             CachedHoardIndicatorRoomIndex = exactRoom,
             ChatSaysHoard = fk.ChatSaysHoard,
@@ -473,14 +492,17 @@ internal sealed class ObjectiveSiteDriver : IDisposable
         });
         // FloorsetDistributionExcluded is terminal no-search handling —
         // never masqueraded back as BlindSearch for cost selection.
-        fk.EvidenceState = state;
+        fk.EvidenceState = evidenceState;
 
         // ---- candidate pool: calibrated model OR the fixed fallback ----
         var candidates = new List<(int Room, string Key, Vector3 Pos, float P)>();
         var optionalProb = new Dictionary<string, double>();
-        var candidatesOn = policy.SearchHoard && !fk.HoardAcquired &&
-            !exact.HasValue && state == HoardEvidenceState.BlindSearch;
-        if (candidatesOn)
+        var fact = FloorHoardProjection.ReadFact(fk, policy.SearchHoard, opportunity);
+        bool searchUnknown = fact == HoardFact.Unknown && !fk.IntuitionUsePendingThisFloor;
+        bool hasIntuition = fk.NativeIntuitionActive || fk.UsedIntuitionThisFloor;
+        bool probeUnknownRooms = searchUnknown && hasIntuition;
+        bool blindSearch = searchUnknown && !hasIntuition;
+        if (blindSearch)
         {
             if (useModelSelection)
             {
@@ -555,96 +577,53 @@ internal sealed class ObjectiveSiteDriver : IDisposable
                 intel.Add((room, pos, name));
             }
         }
-        if (!fk.HoardAcquired &&
-            state is HoardEvidenceState.IntuitionWaitingForIndicator
-                or HoardEvidenceState.IntuitionActiveUnconfirmed)
+        if (fact == HoardFact.ConfirmedPresent || probeUnknownRooms)
             AddIntel(RoomIntelPurpose.IntuitionPosition, true);
         if (policy.HarvestChests)
             AddIntel(RoomIntelPurpose.Discovery, false);
 
         // ---- produce the legal possibility pool ----
-        var noHoardTerminal = fk.HoardAcquired ||
-            state is HoardEvidenceState.IntuitionNoHoard
-                or HoardEvidenceState.Disabled or HoardEvidenceState.AlreadyOpened
-                or HoardEvidenceState.FloorsetMaxed;
-        var filter = new ObjectiveSiteSource.ObjectiveSiteFilter(
-            OpenBronze: policy.OpenBronze,
-            OpenSilver: policy.OpenSilver,
-            OpenGold: policy.OpenGold,
-            // Acquired/NoHoard also filters LIVE lingering indicator sites,
-            // not only the physical banded chest work.
-            Banded: !policy.DiscoveryOnly &&
-                (policy.SearchHoard || policy.HarvestChests) && !noHoardTerminal,
-            HuntMobs: true, ProbeRooms: true, Exit: true);
         var produced = ObjectiveSiteSource.Produce(
-            evidence, filter, playerRoom, spawnRoom, _anchors, candidates, intel);
-        // Raw live indicator sites are a debug/legacy affordance: on the
-        // normal path the single cached exact Hoard work from knowledge is
-        // the one job at that point — no ind:* + hoard:* duplicates.
-        produced.RemoveAll(s => s.Kind == ObjectiveSiteKind.HoardIndicator);
-
-        // Knowledge-observed chests survive object unload: emit work for
-        // them even when the entity is not in the live snapshot — the
-        // cached position navigates, live evidence confirms the open.
-        if (!policy.DiscoveryOnly)
-            foreach (var c in fk.ObservedChests)
+            spawnRoom, candidates, intel);
+                fk.DeferredRequiredChestCount = 0;
+        foreach (var entry in fk.ChestLedger.Entries.Values)
+        {
+            bool enabled = entry.Kind switch
             {
-                if (fk.IsChestCompleted(c.EntityId))
-                    continue;
-                var kind = (FloorChestKind)c.Kind;
-                var allowed = kind switch
-                {
-                    FloorChestKind.Gold => policy.OpenGold,
-                    FloorChestKind.Silver => policy.OpenSilver,
-                    FloorChestKind.Banded => filter.Banded,
-                    _ => policy.OpenBronze,
-                };
-                if (!allowed)
-                    continue;
-                var live = evidence.Available &&
-                    evidence.Chests.Any(ch => ch.Object.EntityId == c.EntityId);
-                if (live)
-                    continue;   // the live evidence already produced it
-                produced.Add(new ObjectiveSite(
-                    -3, ObjectiveSiteKind.ConfirmedChest, c.RoomIndex, c.Position,
-                    ObjectiveSiteSource.RewardOf(ObjectiveSiteKind.ConfirmedChest, kind),
-                    3f, ObjectiveSiteStatus.Open,
-                    Chest: kind, Key: $"chest:{c.EntityId}"));
+                FloorChestKind.Gold => policy.OpenGold,
+                FloorChestKind.Silver => policy.OpenSilver,
+                _ => policy.OpenBronze
+            };
+            if (!enabled || entry.Resolved || entry.CapacityBlocked) continue;
+            if (entry.Kind == FloorChestKind.Silver && !_silverSafe ||
+                entry.SeenSequence == evidence.RefreshSequence && !entry.Object.IsTargetable)
+            {
+                if (policy.HarvestChests) fk.DeferredRequiredChestCount++;
+                continue;
             }
-
-        // A capacity block leaves a chest out while that inventory slot
-        // still has no space — filtered AFTER live AND remembered chest
-        // generation, BEFORE admission/required counts; never recorded as
-        // completed.
-        if (_chestCapacity.Count > 0)
-            produced.RemoveAll(s =>
-                s.Kind == ObjectiveSiteKind.ConfirmedChest &&
-                s.Key is { } ck && _chestCapacity.TryGetValue(ck, out var capacity) && capacity.Blocked);
-
-        // Exact-known hoard: a destination requirement that bypasses
-        // optional candidate selection entirely — until its coffer exists,
-        // when the physical Banded chest work replaces it.
-        bool BandedNear(Vector3 pos) =>
-            fk.ObservedChests.Any(c => c.Kind == (int)FloorChestKind.Banded &&
-                Vector3.Distance(c.Position, pos) < 4f) ||
-            (evidence.Available &&
-             Runtime.Search.BandedChestLocator.TryFindNearestAround(
-                 evidence, pos, 4f, out var found) && found.HasValue);
-        if (exact.HasValue && !fk.HoardAcquired && policy.SearchHoard &&
-            !BandedNear(exact.Value))
-            produced.Add(new ObjectiveSite(
-                -2, ObjectiveSiteKind.Hoard, exactRoom ?? -1, exact.Value,
+            produced.Add(new ObjectiveSite(-3, ObjectiveSiteKind.ConfirmedChest, entry.RoomIndex, entry.Position,
+                ObjectiveSiteSource.RewardOf(ObjectiveSiteKind.ConfirmedChest, entry.Kind), 3f, ObjectiveSiteStatus.Open,
+                Chest: entry.Kind, Key: $"chest:{entry.EntityId}", ActorId: entry.EntityId));
+        }
+        if (fact == HoardFact.Located && exact is { } point)
+            produced.Add(new ObjectiveSite(-2, ObjectiveSiteKind.Hoard, exactRoom ?? -1, point,
                 1f, 3f, ObjectiveSiteStatus.Open,
-                Key: $"hoard:{exact.Value.X:0.###}:{exact.Value.Y:0.###}:{exact.Value.Z:0.###}"));
+                Key: $"hoard:{point.X:0.###}:{point.Y:0.###}:{point.Z:0.###}"));
+        if (fact == HoardFact.Revealed && !policy.DiscoveryOnly)
+        {
+            var seen = fk.ObservedBandedChest;
+            produced.Add(new ObjectiveSite(-2, ObjectiveSiteKind.BandedHoard, seen is { RoomIndex: >= 0 } chest ? chest.RoomIndex : exactRoom ?? playerRoom,
+                seen?.Position ?? exact ?? playerPos, 10f, 3f, ObjectiveSiteStatus.Open, Key: "banded-hoard"));
+        }
 
         // Work failures stay scoped to the observation that produced them —
         // excluded AFTER live/remembered/exact generation, BEFORE the
         // completion merge and admission/required counts; never recorded
         // as completed.
-        bool blindCoverageGap = state == HoardEvidenceState.BlindSearch &&
+        bool blindCoverageGap = blindSearch &&
             candidates.Any(candidate => _failedWorkKeys.ContainsKey(candidate.Key) &&
                 !fk.IsProbeCompleted(candidate.Key));
-        ExcludeFailedWork(produced, playerPos);
+        ExcludeFailedWork(produced, playerPos, evidence);
 
         // Status merge: completion truth lives in knowledge, not in the
         // previous pool, so an omitted-then-reproduced site cannot revive
@@ -659,16 +638,6 @@ internal sealed class ObjectiveSiteDriver : IDisposable
                      TryIntelPurpose(key, out var pr, out var room) &&
                      fk.IsIntelCompleted(room, pr))
                 produced[i] = s with { Status = ObjectiveSiteStatus.Done, Reason = "intel" };
-            else if (s.Kind == ObjectiveSiteKind.ConfirmedChest &&
-                     TryChestEntity(key, out var entity) && fk.IsChestCompleted(entity))
-                produced[i] = s with { Status = ObjectiveSiteStatus.Done, Reason = "opened" };
-            else if (s.Kind is ObjectiveSiteKind.Hoard or ObjectiveSiteKind.HoardIndicator &&
-                     noHoardTerminal)
-                produced[i] = s with { Status = ObjectiveSiteStatus.Done, Reason = "hoard-resolved" };
-            else if (s.Kind == ObjectiveSiteKind.HoardIndicator && BandedNear(s.Position))
-                // The point's coffer exists — the physical Banded chest
-                // work replaces indicator/probe work at the same point.
-                produced[i] = s with { Status = ObjectiveSiteStatus.Done, Reason = "revealed" };
         }
 
         // Authoritative activity — the captured normal-decision sample,
@@ -696,13 +665,14 @@ internal sealed class ObjectiveSiteDriver : IDisposable
                 continue;
             switch (s.Kind)
             {
+                case ObjectiveSiteKind.BandedHoard:
                 case ObjectiveSiteKind.Hoard:
                 case ObjectiveSiteKind.HoardIndicator:
                 case ObjectiveSiteKind.RoomProbe:
                     requiredSites.Add(s);
                     break;
                 case ObjectiveSiteKind.ConfirmedChest:
-                    if (s.Chest == FloorChestKind.Banded || policy.HarvestChests)
+                    if (policy.HarvestChests)
                         requiredSites.Add(s);
                     else
                         chestSites.Add(s);
@@ -978,27 +948,23 @@ internal sealed class ObjectiveSiteDriver : IDisposable
                 (s.Kind == ObjectiveSiteKind.RoomProbe &&
                  s.Key.EndsWith(":IntuitionPosition", StringComparison.Ordinal)))
                 hoardWorkRemaining++;
-        bool unobserved = evidence.Available &&
-            (state == HoardEvidenceState.BlindSearch && hoardWorkRemaining == 0 &&
-             !blindCoverageGap && fk.CompletedProbeCount > 0 ||
-             state == HoardEvidenceState.IntuitionActiveUnconfirmed && _anchors.Count != 0 &&
-             _anchors.All(anchor => anchor.Room == spawnRoom ||
-                 fk.IsIntelCompleted(anchor.Room, RoomIntelPurpose.IntuitionPosition)));
+        bool blindExhausted = blindSearch && hoardWorkRemaining == 0 && !blindCoverageGap;
+        bool roomsExhausted = probeUnknownRooms && _anchors.Count != 0 &&
+            _anchors.All(anchor => anchor.Room == spawnRoom ||
+                fk.IsIntelCompleted(anchor.Room, RoomIntelPurpose.IntuitionPosition));
+        bool exhausted = evidence.Available && (blindExhausted || roomsExhausted);
+        bool unobserved = exhausted && (roomsExhausted || fk.CompletedProbeCount > 0);
         bool incompleteBlindSearch = blindCoverageGap && hoardWorkRemaining == 0;
         string? observationResult = unobserved ? "unobserved" : incompleteBlindSearch ? "incomplete" : null;
         if (observationResult != _hoardObservationResult && observationResult != null)
-            _record?.Invoke($"hoard-{observationResult}", new { floor = dd->Floor, state,
+            _record?.Invoke($"hoard-{observationResult}", new { floor = dd->Floor, state = evidenceState,
                 completedProbes = fk.CompletedProbeCount, evidence.RefreshSequence });
         _hoardObservationResult = observationResult;
-        var hoardResolved =
-            fk.HoardAcquired ||
-            (policy.DiscoveryOnly && fk.ObservedBandedPositions.Count > 0) ||
-            state is HoardEvidenceState.IntuitionNoHoard
-                or HoardEvidenceState.Disabled or HoardEvidenceState.AlreadyOpened
-                or HoardEvidenceState.FloorsetMaxed
-                or HoardEvidenceState.FloorsetDistributionExcluded ||
-            unobserved ||
-            (state == HoardEvidenceState.BlindSearch && hoardWorkRemaining == 0);
+        fk.HoardProjection = FloorHoardProjection.Resolve(fact, policy.DiscoveryOnly,
+            evidence.BandedChests.Count > 0 && evidence.BandedChests[0].IsTargetable,
+            _failedWorkKeys.ContainsKey("banded-hoard"), hoardWorkRemaining > 0, fk.IntuitionUsePendingThisFloor, blindCoverageGap,
+            exhausted);
+        bool hoardResolved = fk.HoardProjection.SearchStatus is HoardSearchStatus.Done or HoardSearchStatus.Exhausted;
         fk.SearchObligationsResolved = hoardResolved;
 
         // Useful work = required work + selected candidates + admitted
@@ -1006,7 +972,7 @@ internal sealed class ObjectiveSiteDriver : IDisposable
         // guess. Quota exists only to open the way or finish combat when
         // NO useful work remains.
         var useful = requiredSites.Count + selectedCandidates.Count + admittedChests;
-        if (useful == 0 && (!passageOpen || inCombatNow) && _filter.HuntMobs &&
+        if (useful == 0 && fk.DeferredRequiredChestCount == 0 && (!passageOpen || inCombatNow) &&
             !_failedWorkKeys.ContainsKey("quota"))
             produced.Add(new ObjectiveSite(
                 -1, ObjectiveSiteKind.Quota, -1,
@@ -1017,19 +983,18 @@ internal sealed class ObjectiveSiteDriver : IDisposable
         // Passage: open, out of combat, hoard resolved, and no required
         // work left — admitted on-route chests may precede it.
         ObjectiveSite? passageSite = null;
-        bool readyForPassage = passageOpen && !inCombatNow && hoardResolved &&
+        bool readyForPassage = fk.DeferredRequiredChestCount == 0 && passageOpen && !inCombatNow && hoardResolved &&
             requiredSites.Count == 0 && selectedCandidates.Count == 0;
         PassageSearchExhausted = readyForPassage && useful == 0 && searchExhausted;
         var blockedReason = readyForPassage && useful == 0 && passage == null
             ? PassageSearchExhausted
                 ? "已完成地圖標記的出口探查，找不到尚可嘗試的燈籠。"
                 : DescribePassageBlock(evidence)
-            : !hoardResolved && useful == 0 &&
-                (state is HoardEvidenceState.IntuitionDirect or HoardEvidenceState.IntuitionWaitingForIndicator
-                    or HoardEvidenceState.IntuitionActiveUnconfirmed or HoardEvidenceState.IntuitionPending)
-                ? state == HoardEvidenceState.IntuitionPending ? "等待本層感知回報。" :
-                    "找寶工作未完成，等待新的寶藏觀測或可達探查點。"
-                : null;
+            : useful != 0 ? null
+            : fk.DeferredRequiredChestCount > 0 ? "等待必要寶箱可交互或銀箱生命值條件。"
+            : fk.HoardProjection.SearchStatus == HoardSearchStatus.Blocked ? "找寶工作受阻，等待新的觀測或可達路線。"
+            : fk.HoardProjection.SearchStatus == HoardSearchStatus.Waiting ? "等待本層寶藏觀測。"
+            : null;
         if (blockedReason != BlockedWorkReason)
         {
             BlockedWorkReason = blockedReason;
@@ -1068,10 +1033,10 @@ internal sealed class ObjectiveSiteDriver : IDisposable
         fk.RequiredWorkRemaining = useful;
         fk.PendingIntelWork = requiredSites.Exists(s => s.Kind == ObjectiveSiteKind.RoomProbe);
         fk.PendingBandedWork = requiredSites.Exists(
-            s => s.Kind == ObjectiveSiteKind.ConfirmedChest && s.Chest == FloorChestKind.Banded);
+            s => s.Kind == ObjectiveSiteKind.BandedHoard);
         fk.WorkDecisionInitialized = true;
         _routeRebuilt = true;
-        _routeState = state.ToString();
+        _routeState = evidenceState.ToString();
         _routeSource = fk.SelectionSource;
         _routeRate = rate;
         _routeProductive = useful;
@@ -1120,22 +1085,11 @@ internal sealed class ObjectiveSiteDriver : IDisposable
             Enum.TryParse(parts[2], out purpose);
     }
 
-    private static bool TryChestEntity(string key, out ulong entity)
-    {
-        entity = 0;
-        return key.StartsWith("chest:", StringComparison.Ordinal) &&
-            ulong.TryParse(key.Substring(6), out entity);
-    }
-
     /// <summary>Typed outcome for the captured work token — the only write
     /// path from execution back to work truth. A late result updates its
     /// original floor work, never a different head or floor.</summary>
     private readonly record struct WorkFailure(ObjectiveSiteKind Kind, FailureKind? Failure,
-        FloorObjectEvidence? PassageObservation, NavigationRegionExhaustion? Exhaustion);
-    private readonly Dictionary<string, (ChestInteractionAttempt Attempt, bool Blocked)> _chestCapacity = new();
-    internal ChestInteractionAttempt? TakeChestOvercapObservation(string key) =>
-        _chestCapacity.TryGetValue(key, out var capacity) && !capacity.Blocked &&
-        _chestCapacity.Remove(key) ? capacity.Attempt : null;
+        FloorObjectEvidence? ActorObservation, NavigationRegionExhaustion? Exhaustion);
     private readonly Dictionary<string, WorkFailure> _failedWorkKeys = new(StringComparer.Ordinal);
     private readonly HashSet<string> _observedPassageWork = new(StringComparer.Ordinal);
     private NavBitmap? _navigationMap;
@@ -1165,7 +1119,7 @@ internal sealed class ObjectiveSiteDriver : IDisposable
             var anchor = _anchors.Find(a => a.Room == room).Pos;
             var position = route.Count == 1 && room == originRoom ? origin : anchor;
             var chests = _sites.Where(s => s.Kind == ObjectiveSiteKind.ConfirmedChest &&
-                s.Status == ObjectiveSiteStatus.Open && s.RoomIndex == room && s.Chest != FloorChestKind.Banded).ToList();
+                s.Status == ObjectiveSiteStatus.Open && s.RoomIndex == room).ToList();
             while (chests.Count > 0)
             {
                 var next = chests.MinBy(c => dist.Meters(position, c.Position));
@@ -1187,9 +1141,10 @@ internal sealed class ObjectiveSiteDriver : IDisposable
         foreach (var actor in evidence.PassageActors)
         {
             var key = $"pass:{actor.GameObjectId}";
-            if (_failedWorkKeys.TryGetValue(key, out var failure))
+            // A completed contact wait excludes this actor ID for the floor.
+            if (_failedWorkKeys.TryGetValue(key, out var failure) && failure.Failure != FailureKind.PassageNoTransfer)
             {
-                bool changed = failure.PassageObservation is not { } previous ||
+                bool changed = failure.ActorObservation is not { } previous ||
                     previous.Position != actor.Position || previous.SharedTimelineState != actor.SharedTimelineState;
                 if (changed && NativePassageAvailability.IsAvailable(actor.BaseId, actor.SharedTimelineState) ||
                     failure.Failure == FailureKind.PassageUnobserved &&
@@ -1242,16 +1197,35 @@ internal sealed class ObjectiveSiteDriver : IDisposable
         return null;
     }
 
-    private void ExcludeFailedWork(List<ObjectiveSite> sites, Vector3 player)
+    private static FloorObjectEvidence? ObserveChestTarget(ObjectiveSite site, FloorObjectEvidenceSnapshot evidence)
+    {
+        if (site.Kind == ObjectiveSiteKind.BandedHoard)
+            return evidence.BandedChests.Count > 0 ? evidence.BandedChests[0] : null;
+        foreach (var chest in evidence.Chests)
+            if (chest.Object.EntityId == site.ActorId) return chest.Object;
+        return null;
+    }
+
+    private void ExcludeFailedWork(List<ObjectiveSite> sites, Vector3 player, FloorObjectEvidenceSnapshot evidence)
     {
         if (_failedWorkKeys.Count == 0) return;
         sites.RemoveAll(site =>
         {
             var key = SiteKey(site);
             if (!_failedWorkKeys.TryGetValue(key, out var failure)) return false;
-            if (failure.Exhaustion is not { } exhausted ||
-                exhausted.AppliesTo(_navigationMap, player, site.Position, offset: 0f))
-                return true;
+            if (failure.Exhaustion is { } exhausted)
+            {
+                if (exhausted.AppliesTo(_navigationMap, player, site.Position, offset: 0f)) return true;
+            }
+            else
+            {
+                if (site.Kind is not (ObjectiveSiteKind.ConfirmedChest or ObjectiveSiteKind.BandedHoard) ||
+                    !evidence.Available) return true;
+                var current = ObserveChestTarget(site, evidence);
+                if (current?.GameObjectId == failure.ActorObservation?.GameObjectId &&
+                    current?.Position == failure.ActorObservation?.Position &&
+                    current?.IsTargetable == failure.ActorObservation?.IsTargetable) return true;
+            }
             _failedWorkKeys.Remove(key);
             return false;
         });
@@ -1278,7 +1252,7 @@ internal sealed class ObjectiveSiteDriver : IDisposable
     }
 
     internal void ReportWorkOutcome(SiteWorkToken token, ObjectiveSite site, SiteWorkOutcome outcome, FailureKind? failure,
-        FloorObjectEvidenceSnapshot? evidence, ChestInteractionAttempt? chest, NavigationRegionExhaustion? exhaustion)
+        FloorObjectEvidenceSnapshot? evidence, NavigationRegionExhaustion? exhaustion)
     {
         var fk = _knowledge?.Floor;
         if (fk == null || fk.Generation != token.FloorGeneration)
@@ -1315,16 +1289,9 @@ internal sealed class ObjectiveSiteDriver : IDisposable
                 fk.MarkProbeCompleted(token.Key);
             else if (TryIntelPurpose(token.Key, out var purpose, out var room))
                 fk.MarkIntelCompleted(room, purpose);
-            else if (TryChestEntity(token.Key, out var entity))
-                fk.MarkChestCompleted(entity);
             // Hoard acquisition itself is the native count delta —
             // standing on the point is never "acquired".
         }
-        // Keep the observed full item so the next decision can check capacity
-        // and current item eligibility without interacting again.
-        if (outcome == SiteWorkOutcome.PolicySkipped && site.Kind == ObjectiveSiteKind.ConfirmedChest &&
-            chest is { PendingGoldOvercapSlotIndex: not null } or { PendingSilverOvercapStoneRowId: not null })
-            _chestCapacity[token.Key] = (chest, true);
         // A failed attempt establishes that this observation did not
         // produce a route or result. It does not establish completion.
         if (outcome == SiteWorkOutcome.Failed)
@@ -1333,6 +1300,8 @@ internal sealed class ObjectiveSiteDriver : IDisposable
             if (site.Kind == ObjectiveSiteKind.Passage && evidence?.Available == true)
                 foreach (var actor in evidence.PassageActors)
                     if (actor.GameObjectId == site.ActorId) { observation = actor; break; }
+            if (site.Kind is (ObjectiveSiteKind.ConfirmedChest or ObjectiveSiteKind.BandedHoard) && evidence?.Available == true)
+                observation = ObserveChestTarget(site, evidence);
             RejectWorkKey(token.Key, new(site.Kind, failure, observation, exhaustion));
         }
         _routeDirty = true;
@@ -1349,7 +1318,6 @@ internal sealed class ObjectiveSiteDriver : IDisposable
             Active = null;
         _sites.Clear();
         _routeWork.Clear();
-        _chestCapacity.Clear();
         _failedWorkKeys.Clear();
         Head = null;
         _committedKey = "";

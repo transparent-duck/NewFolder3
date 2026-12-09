@@ -272,30 +272,23 @@ namespace DeepDungeon.Fsd.Dalamud.GameState
 
 		// ===== Position-based Room Detection =====
 
-		public static unsafe int GetRoomIndexForPosition(InstanceContentDeepDungeon* dd, Vector3 position, IReadOnlyList<int> reachableRooms, int fallbackRoom)
+		public static int GetRoomIndexForPosition(Dictionary<int, Vector3>? centers, Vector3 position)
 		{
-			if (dd == null || reachableRooms == null || reachableRooms.Count == 0) return fallbackRoom;
-
 			int bestRoom = -1;
-			float bestDist2 = float.MaxValue;
-
-			foreach (var room in reachableRooms)
+			float bestDistance = float.PositiveInfinity;
+			if (centers == null) return bestRoom;
+			foreach (var (room, center) in centers)
 			{
-				if (MapPos.TryGetRoomCenter(dd, room, out var roomCenter))
+				float dx = position.X - center.X;
+				float dz = position.Z - center.Z;
+				float distance = dx * dx + dz * dz;
+				if (distance < bestDistance || (distance == bestDistance && room < bestRoom))
 				{
-					var dx = position.X - roomCenter.X;
-					var dz = position.Z - roomCenter.Z;
-					var d2 = dx * dx + dz * dz;
-
-					if (d2 < bestDist2)
-					{
-						bestDist2 = d2;
-						bestRoom = room;
-					}
+					bestDistance = distance;
+					bestRoom = room;
 				}
 			}
-
-			return bestRoom >= 0 ? bestRoom : fallbackRoom;
+			return bestRoom;
 		}
 	}
 }

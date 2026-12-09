@@ -149,7 +149,7 @@ internal partial class FsdEngine
             if (ProgressionPauseLocked && _ddHost is { } active && !string.IsNullOrEmpty(active.CurrentStatus))
                 ImGui.TextWrapped(active.CurrentStatus);
             ImGui.TextDisabled($"完成循環：{_ddHost!.CompletedLoops}/{(_ddHost.Infinite ? "∞" : _ddHost.TargetLoops)}");
-            if (mode == FarmingMode.DeepProgression)
+            if (_ddHost.ActiveFarming?.Session.Plan.ContinueOnFailure == true || _ddHost.FarmingFailures > 0)
                 ImGui.TextDisabled($"失敗重試：{_ddHost.FarmingFailures}");
             if (mode == FarmingMode.HoardDiscovery)
                 ImGui.TextDisabled($"寶藏發現：{_ddHost.HoardDiscoveries}");
@@ -178,6 +178,18 @@ internal partial class FsdEngine
         ImGui.SetNextItemWidth(90);
         changed |= ImGui.InputInt("循環次數##fsf_loops", ref cycles);
         ImGui.EndDisabled();
+        ImGui.SameLine();
+        bool retry = _ddHost?.ActiveFarming?.Session.Plan.ContinueOnFailure ?? preferences.ContinueOnFailure;
+        if (ImGui.Checkbox("失敗後繼續##fsf_retry_fail", ref retry))
+        {
+            preferences.ContinueOnFailure = retry;
+            if (_ddHost?.ActiveFarming is { } active)
+            {
+                active.Session.SetContinueOnFailure(retry);
+                if (_ddHost.Context is { } ctx) ctx.FarmingPlan = active.Session.Plan;
+            }
+            _configuration.Save();
+        }
         if (changed)
         {
             cycles = Math.Max(1, cycles);
@@ -214,7 +226,7 @@ internal partial class FsdEngine
         var farming = new FsdFarmingRequest(effectiveMode, prepared ? SaveUse.Prepared : SaveUse.Create,
             startFloor, p.Cycles, p.Infinite,
             new FarmingTargets(p.BandedEnabled == true, p.OpenGold, p.OpenSilver, p.OpenBronze),
-            request, DungeonId: dungeonId);
+            request, DungeonId: dungeonId) { ContinueOnFailure = p.ContinueOnFailure };
         bool started = TryStartFarming(farming, out string error);
         return new FsdControlResult(started, error);
     }
@@ -265,7 +277,7 @@ internal partial class FsdEngine
             return false;
         }
         plan = plan! with { StopAfterFloor = stopAfterFloor, StartFloor = diagnosticStartFloor ?? plan.StartFloor,
-            HoldOnFailure = holdOnFailure,
+            ContinueOnFailure = request.ContinueOnFailure, HoldOnFailure = holdOnFailure,
             HoldAfterClear = holdAfterClear };
         if (_dutyState is { IsInDuty: true } duty &&
             ((!holdOnFailure && !hoardReview) || !resumeSlot.HasValue || resumeSlot is < 0 or > 1 ||
@@ -290,7 +302,7 @@ internal partial class FsdEngine
             _configuration.NecromancerFsdScenarioIndex = _fsfScenarioIndex;
             var p = _configuration.Farming.GetPreferences(_configuration, mode);
             p.BandedEnabled = hoard; p.OpenGold = gold; p.OpenSilver = silver; p.OpenBronze = bronze;
-            p.Cycles = cycles; p.Infinite = infinite;
+            p.ContinueOnFailure = plan.ContinueOnFailure; p.Cycles = cycles; p.Infinite = infinite;
             _configuration.Save();
         }
         return started;

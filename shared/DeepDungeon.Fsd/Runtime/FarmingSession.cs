@@ -4,7 +4,8 @@ namespace DeepDungeon.Fsd.Runtime;
 
 internal sealed class FarmingSession(FarmingPlan plan, int ownedSlot = -1)
 {
-    public FarmingPlan Plan { get; } = plan;
+    public FarmingPlan Plan { get; private set; } = plan;
+    public void SetContinueOnFailure(bool enabled) => Plan = Plan with { ContinueOnFailure = enabled };
     public PreparedSaveBinding Source { get; private set; } = new(maxFloor: plan.MaxFloor);
     public bool BandedEnabled { get; private set; } = plan.BandedEnabled;
     public bool OpenGold { get; private set; } = plan.OpenGold;

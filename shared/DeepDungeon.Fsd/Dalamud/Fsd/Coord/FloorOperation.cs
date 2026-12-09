@@ -81,31 +81,10 @@ internal interface INativeBoundary
     /// owned-elsewhere). Diagnostics only — never a control signal.</summary>
     string? LastNavFailure => null;
 
-    // Chest surface — the AR-1.2 verified interaction lifecycle lives here.
-    bool IsChestAccepted(ChestInteractionAttempt attempt, FloorObjectEvidenceSnapshot? evidence,
-        out ChestLifecycleSnapshot snapshot);
-    bool IsChestTargetMissing(ChestInteractionAttempt attempt, FloorObjectEvidenceSnapshot? evidence);
-    bool TryChestInteract(ChestInteractionAttempt attempt, FloorObjectEvidenceSnapshot evidence,
-        out ChestLifecycleSnapshot snapshot, out bool retry);
-    float ChestOpenTimeoutSeconds(ChestInteractionTarget waypoint);
+    NavigationRange ChestRange { get; }
+    bool DispatchChest(FloorObjectEvidence target, FloorChestKind? kind, DateTime now, ref DateTime lastDispatch);
+    ChestOvercapProgress ResolveChestOvercap(ChestEntry entry);
 
-    /// <summary>Existing silver precondition (e.g. player HP threshold)
-    /// behind native acceptance — the op waits, the service decides.
-    /// Default true so test fakes keep compiling unchanged.</summary>
-    bool CanStartChest(ChestInteractionAttempt attempt) => true;
-    /// <summary>Native chest position facts for recovery decisions —
-    /// the default is appropriate for fakes that don't support it.</summary>
-    ChestPositionObservation ObserveChestPosition(
-        ChestInteractionAttempt attempt, FloorObjectEvidenceSnapshot? evidence)
-        => default;
-
-    /// <summary>Existing overcap relief decision for this chest attempt —
-    /// item policy lives on the controller, never in the op. Default Ready
-    /// so test fakes keep compiling unchanged.</summary>
-    ChestOvercapProgress ResolveChestOvercap(ChestInteractionAttempt attempt)
-        => ChestOvercapProgress.Ready;
-
-        /// <summary>Domain search planner surface; null when no executor is live.</summary>
     SiteSearchBoundary? Search { get; }
 
     /// <summary>Current clearing target identity and observed position.</summary>
@@ -115,13 +94,6 @@ internal interface INativeBoundary
         snapshot.Hints is { HasTargetDirective: true, AttackTarget: { } target } ? (target.Position, target.Radius) : null;
     float EncounterAttackRange => 3f;
 }
-
-/// <summary>Native-side chest position facts for a claim-only op —
-/// computed by the boundary so ops never touch Service/BGCollision
-/// directly.</summary>
-internal readonly record struct ChestPositionObservation(
-    bool Available, bool WaitingForReply,
-    bool InRange, bool SightBlocked, ulong GameObjectId, Vector3 Position, NavigationRange Range = default);
 
 internal readonly record struct QuotaSearchRoom(int RoomIndex, Vector3 Center);
 internal readonly record struct QuotaSearchResult(bool Available, QuotaSearchRoom? Room);
@@ -170,10 +142,13 @@ internal abstract class FloorOperation
     /// protect a commit.</summary>
     internal virtual bool ProtectsCommit => false;
 
-    /// <summary>The chest interaction attempt this op currently owns, if
-    /// any — read-only exposure so the controller's native overcap/item
-    /// channel can bind to the REAL attempt, not a stale sidecar.</summary>
-    internal virtual ChestInteractionAttempt? ActiveChestAttempt => null;
+    internal virtual Vector3? ChestPosition => null;
+    internal NavigationRegionExhaustion? Exhaustion { get; private set; }
+    internal void OnNavUnreachable(NavigationRegionExhaustion exhaustion)
+    {
+        Exhaustion = exhaustion;
+        Failure = FailureKind.Unreachable;
+    }
 
     internal virtual void OnNavArrived() { }
 

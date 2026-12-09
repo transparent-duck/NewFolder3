@@ -449,13 +449,6 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime
             _floorController.CancelActiveMovement();
             return;
         }
-        if (_context.FarmingPlan?.Mode == FarmingMode.DeepProgression)
-        {
-            _context.RunOptions.Update(o => o.LeaveMode = LeaveMode.Immediate);
-            _context.StatusLine = "攻略死亡；退本後清理本任務存檔並從第一層重開。";
-            _floorController.CancelActiveMovement();
-            return;
-        }
 		string status = "Deep Dungeon run failed: player died; manual leave required.";
 		_context.StatusLine = status;
 		_context.StatusIsError = true;
@@ -741,10 +734,10 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime
                 _floorController.CancelActiveMovement();
                 return;
             }
-            if (context.FarmingPlan?.Mode == FarmingMode.DeepProgression)
+            if (context.FarmingPlan != null)
             {
                 context.RunOptions.Update(o => o.LeaveMode = LeaveMode.Immediate);
-                context.StatusLine = "攻略失敗；退本後從第一層重開。";
+                context.StatusLine = "攻略失敗；返回入口。";
                 _floorController.CancelActiveMovement();
                 return;
             }

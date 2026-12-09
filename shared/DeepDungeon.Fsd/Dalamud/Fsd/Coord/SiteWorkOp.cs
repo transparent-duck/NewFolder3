@@ -23,27 +23,22 @@ internal sealed class SiteWorkOp : FloorOperation
     private const float CandidateDwellSeconds = 3f;
     private static readonly NavigationRange RoomProbeRange = new(2.5f);
     private const float IntelSettleSeconds = 1f;
-    private const float RevealMatchRadius = 4f;
 
     private readonly ObjectiveSite _site;
     private readonly SiteWorkToken _token;
-    private readonly Func<bool> _hoardAcquired;
+    private readonly Func<bool> _hoardRevealed;
     private NavigateOp _nav;
     private float _dwellSec;
     private bool _dwelled;
     private long _evidenceAtDwell = -1;
     private DateTime _lastTickUtc = DateTime.MinValue;
-    // Last evidence sequence the exact-reveal check was evaluated against —
-    // recomputing the locator scan every frame while traveling is wasted
-    // CPU; only a NEW observed snapshot can change the answer.
-    private long _lastRevealEvidenceSequence = long.MinValue;
 
-    internal SiteWorkOp(in ObjectiveSite site, SiteWorkToken token, Func<bool> hoardAcquired)
+    internal SiteWorkOp(in ObjectiveSite site, SiteWorkToken token, Func<bool> hoardRevealed)
         : base(ObjectiveFor(site.Kind), OpPriority, MaxNavAttempts)
     {
         _site = site;
         _token = token;
-        _hoardAcquired = hoardAcquired;
+        _hoardRevealed = hoardRevealed;
         var roomProbe = site.Kind is ObjectiveSiteKind.RoomProbe or ObjectiveSiteKind.PassageSearch;
         _nav = new NavigateOp(site.Position, OpPriority, MaxNavAttempts,
             roomProbe ? RoomProbeRange.Radius : CandidateRange.Radius);
@@ -86,21 +81,7 @@ internal sealed class SiteWorkOp : FloorOperation
         // Real postcondition BEFORE the dwell machine: exact reveal work is
         // done the moment the coffer is observed or the hoard is natively
         // acquired — a completed dwell is not a precondition.
-        if (exactReveal)
-        {
-            if (_hoardAcquired())
-                return OpStatus.Succeeded;
-            if (facts.Evidence is { Available: true } revealEv &&
-                revealEv.RefreshSequence != _lastRevealEvidenceSequence)
-            {
-                _lastRevealEvidenceSequence = revealEv.RefreshSequence;
-                var foundBanded = Runtime.Search.BandedChestLocator.TryFindNearestAround(
-                        revealEv, _site.Position, RevealMatchRadius,
-                        out var bandedPosition) && bandedPosition.HasValue;
-                if (foundBanded)
-                    return OpStatus.Succeeded;
-            }
-        }
+        if (exactReveal && _hoardRevealed()) return OpStatus.Succeeded;
 
         if (!_dwelled)
         {

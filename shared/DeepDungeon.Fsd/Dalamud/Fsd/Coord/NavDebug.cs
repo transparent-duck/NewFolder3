@@ -24,7 +24,7 @@ internal static class NavDiag
 /// Session-free navigation verification. Builds the floor bitmap exactly
 /// like the coord pipeline (generated terrain and the current closed doors) then cross-checks flag-graph connectivity against
 /// real A* reachability: every open edge must be reachable, every sealed
-/// edge must not be. Invoked by /cc fsd nav-debug — no run required.
+/// edge must not be. Invoked by /newfolder3 fsd nav-debug — no run required.
 /// </summary>
 internal static class NavDebug
 {

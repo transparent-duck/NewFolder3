@@ -416,30 +416,19 @@ internal static class RoomSitePlanner
     /// charges hops AND full euclidean for the same segment.</summary>
     internal sealed class RoomDistanceEstimator
     {
-        private readonly Dictionary<int, Vector3> _centers = new();
+        private readonly Dictionary<int, Vector3> _centers;
         private readonly Func<int, int, List<int>?> _route;
         private readonly Dictionary<(int, int), List<int>?> _routeCache = new();
 
         internal RoomDistanceEstimator(
-            IReadOnlyList<(int Room, Vector3 Center)> anchors,
+            Dictionary<int, Vector3> centers,
             Func<int, int, List<int>?> route)
         {
-            foreach (var (r, c) in anchors)
-                _centers[r] = c;
+            _centers = centers;
             _route = route;
         }
 
-        internal int RoomOf(Vector3 pos)
-        {
-            var best = -1;
-            var bestD = 30f;
-            foreach (var (r, c) in _centers)
-            {
-                var d = Dist2D(pos, c);
-                if (d < bestD) { bestD = d; best = r; }
-            }
-            return best;
-        }
+        internal int RoomOf(Vector3 pos) => RoomGraph.GetRoomIndexForPosition(_centers, pos);
 
         internal List<int>? RouteBetween(int a, int b)
         {
@@ -452,11 +441,12 @@ internal static class RoomSitePlanner
         {
             var ra = RoomOf(a);
             var rb = RoomOf(b);
-            if (ra < 0 || rb < 0 || ra == rb)
+            if (ra < 0 || rb < 0) return float.PositiveInfinity;
+            if (ra == rb)
                 return Dist2D(a, b);
             var route = RouteBetween(ra, rb);
             if (route == null || route.Count < 2)
-                return Dist2D(a, b);
+                return float.PositiveInfinity;
             var d = Dist2D(a, _centers[route[0]]);
             for (var i = 1; i < route.Count; i++)
                 d += Dist2D(_centers[route[i - 1]], _centers[route[i]]);
@@ -497,8 +487,7 @@ internal static class RoomSitePlanner
                 (distance(previous, site.Position) / MoveSpeedMps + service);
             double p = probabilities.TryGetValue(site.Key, out var value) ? value :
                 site.Kind is ObjectiveSiteKind.Hoard or ObjectiveSiteKind.HoardIndicator ||
-                site.Kind == ObjectiveSiteKind.ConfirmedChest &&
-                    site.Chest == Runtime.Floor.FloorChestKind.Banded ? 1d : 0d;
+                site.Kind == ObjectiveSiteKind.BandedHoard ? 1d : 0d;
             survival = Math.Max(0d, survival - Math.Clamp(p, 0d, 1d));
             previous = site.Position;
         }

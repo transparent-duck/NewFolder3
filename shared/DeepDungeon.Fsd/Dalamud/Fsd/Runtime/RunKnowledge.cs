@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using DeepDungeon.Fsd.Core;
+using DeepDungeon.Fsd.Dalamud.GameState;
+using DeepDungeon.Fsd.Dalamud.Runtime.Floor;
 
 namespace DeepDungeon.Fsd.Dalamud.Runtime;
 
@@ -62,11 +64,15 @@ internal sealed class FloorKnowledge
     /// and hoard baseline.</summary>
     internal void SealFloor(int spawnRoom, int hoardBaseline)
     {
-        if (SpawnRoom >= 0)
-            return;
-        SpawnRoom = spawnRoom;
-        HoardBaseline = hoardBaseline;
-        LatestHoardCount = hoardBaseline;
+        bool firstCount = HoardBaseline < 0 && hoardBaseline >= 0;
+        bool firstRoom = SpawnRoom < 0 && spawnRoom >= 0;
+        if (!firstCount && !firstRoom) return;
+        if (firstCount)
+        {
+            HoardBaseline = hoardBaseline;
+            LatestHoardCount = hoardBaseline;
+        }
+        if (firstRoom) SpawnRoom = spawnRoom;
         Bump();
     }
 
@@ -87,23 +93,26 @@ internal sealed class FloorKnowledge
     private bool _inheritedWindowElapsed;
     internal bool InheritedNoHoardInferred =>
         _inheritedWindowElapsed && !ChatSaysHoard && !ExactHoardPosition.HasValue &&
-        ObservedBandedPositions.Count == 0;
+        !HoardRevealed;
     internal bool NativeIntuitionActive { get; private set; }
 
     // ---- hoard facts ----
-    internal bool HoardAcquired { get; private set; }
+    internal bool HoardAcquired => HoardBaseline >= 0 && LatestHoardCount > HoardBaseline;
     internal int LatestHoardCount { get; private set; }
     /// <summary>Exact reveal position from the actual hoard-indicator
     /// object. Survives object unload — it is a position, not a live
     /// entity.</summary>
     internal Vector3? ExactHoardPosition { get; private set; }
     internal int? ExactHoardRoomIndex { get; private set; }
-    internal readonly List<Vector3> ObservedBandedPositions = new();
+    internal bool HoardRevealed { get; private set; }
+    internal (uint EntityId, ulong GameObjectId, Vector3 Position, int RoomIndex)? ObservedBandedChest { get; private set; }
+    internal FloorHoardProjection HoardProjection { get; set; }
+    internal int DeferredRequiredChestCount { get; set; }
+    internal readonly FloorChestLedger ChestLedger = new();
     internal readonly List<RawWorldPosition> ObservedSightPositions = new();
 
     // ---- completion truth (sticky within the floor) ----
     private readonly HashSet<string> _completedProbes = new(StringComparer.Ordinal);
-    private readonly HashSet<ulong> _completedChestEntities = new();
     private readonly HashSet<(int Room, RoomIntelPurpose Purpose)> _completedIntel = new();
     private readonly HashSet<uint> _confirmedPomanderUses = new();
     private readonly HashSet<uint> _confirmedStoneUses = new();
@@ -124,22 +133,6 @@ internal sealed class FloorKnowledge
             $"cand:{room}:{position.X:R}:{position.Y:R}:{position.Z:R}");
         entries.Add((position, key));
         return key;
-    }
-
-    /// <summary>Observed chest entities (entity/kind/position — never a
-    /// live pointer): a revealed chest survives object unload so the route
-    /// can still reach it and live evidence confirms the open.</summary>
-    internal readonly record struct ObservedChest(
-        ulong EntityId, int Kind, Vector3 Position, int RoomIndex);
-    internal readonly List<ObservedChest> ObservedChests = new();
-
-    internal void ObserveChest(ulong entityId, int kind, Vector3 position, int roomIndex)
-    {
-        foreach (var c in ObservedChests)
-            if (c.EntityId == entityId)
-                return;
-        ObservedChests.Add(new ObservedChest(entityId, kind, position, roomIndex));
-        Bump();
     }
 
     internal int CompletedProbeCount => _completedProbes.Count;
@@ -173,7 +166,7 @@ internal sealed class FloorKnowledge
     internal bool WasPomanderUseConfirmed(uint itemId) => _confirmedPomanderUses.Contains(itemId);
     internal bool WasStoneUseConfirmed(uint itemId) => _confirmedStoneUses.Contains(itemId);
 
-    private void Bump() => Revision++;
+    internal void Bump() => Revision++;
 
     internal void ObserveIntuitionUse(bool confirmed, bool awaitingResult)
     {
@@ -222,7 +215,6 @@ internal sealed class FloorKnowledge
         LatestHoardCount = count;
         if (decision.MarkHoardOpened)
         {
-            HoardAcquired = true;
             // Acquired retires every hoard-discovery fact at once.
             ExactHoardPosition = null;
             ExactHoardRoomIndex = null;
@@ -230,6 +222,24 @@ internal sealed class FloorKnowledge
         if (changed)
             Bump();
         return changed;
+    }
+
+    internal void BindPendingRooms(Dictionary<int, Vector3> centers)
+    {
+        foreach (var entry in ChestLedger.Entries.Values)
+            if (entry.RoomIndex < 0)
+                entry.RoomIndex = RoomGraph.GetRoomIndexForPosition(centers, entry.Position);
+        if (ObservedBandedChest is { RoomIndex: < 0 } chest)
+        {
+            chest.RoomIndex = RoomGraph.GetRoomIndexForPosition(centers, chest.Position);
+            ObservedBandedChest = chest;
+        }
+        if (ExactHoardPosition is { } point && ExactHoardRoomIndex is null or < 0)
+        {
+            int room = RoomGraph.GetRoomIndexForPosition(centers, point);
+            ExactHoardRoomIndex = room >= 0 ? room : null;
+        }
+        Bump();
     }
 
     internal void SetExactHoard(Vector3 position, int? roomIndex)
@@ -243,12 +253,19 @@ internal sealed class FloorKnowledge
         Bump();
     }
 
-    internal void ObserveBanded(Vector3 position)
+    internal void ObserveHoardRevealed()
     {
-        foreach (var p in ObservedBandedPositions)
-            if (Vector3.DistanceSquared(p, position) <= 0.01f)
-                return;
-        ObservedBandedPositions.Add(position);
+        if (HoardRevealed) return;
+        HoardRevealed = true;
+        Bump();
+    }
+
+    internal void ObserveBanded(FloorObjectEvidence obj, int room)
+    {
+        ObserveHoardRevealed();
+        var seen = (obj.EntityId, obj.GameObjectId, obj.Position, room);
+        if (ObservedBandedChest == seen) return;
+        ObservedBandedChest = seen;
         Bump();
     }
 
@@ -274,14 +291,6 @@ internal sealed class FloorKnowledge
 
     internal bool IsProbeCompleted(string key) => _completedProbes.Contains(key);
 
-    internal void MarkChestCompleted(ulong entityId)
-    {
-        if (entityId != 0 && _completedChestEntities.Add(entityId))
-            Bump();
-    }
-
-    internal bool IsChestCompleted(ulong entityId) =>
-        entityId != 0 && _completedChestEntities.Contains(entityId);
 
     internal void MarkIntelCompleted(int room, RoomIntelPurpose purpose)
     {

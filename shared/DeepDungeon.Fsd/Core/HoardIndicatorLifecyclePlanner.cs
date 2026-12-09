@@ -14,6 +14,7 @@ namespace DeepDungeon.Fsd.Core
         public static HoardIndicatorLifecycleDecision Decide(in HoardIndicatorLifecycleSnapshot snapshot)
         {
             bool markOpened = !snapshot.HoardOpenedThisFloor &&
+                              snapshot.FloorHoardBaseline >= 0 &&
                               snapshot.ObservedHoardCount > snapshot.FloorHoardBaseline;
             return new HoardIndicatorLifecycleDecision(
                 markOpened,

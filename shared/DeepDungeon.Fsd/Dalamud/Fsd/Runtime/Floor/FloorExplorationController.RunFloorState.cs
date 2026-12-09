@@ -259,7 +259,7 @@ internal sealed partial class FloorExplorationController
         for (int chestIndex = 0; chestIndex < evidence.Chests.Count; chestIndex++)
         {
             FloorChestEvidence chest = evidence.Chests[chestIndex];
-            if (!chest.Object.IsTargetable || chest.Kind == FloorChestKind.Banded)
+            if (!chest.Object.IsTargetable)
                 continue;
             RunFloorVisibleChestKind kind = chest.Kind switch
             {

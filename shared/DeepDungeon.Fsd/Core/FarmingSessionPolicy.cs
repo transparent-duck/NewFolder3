@@ -17,12 +17,12 @@ public static class FarmingSessionPolicy
         bool ownsSave = plan.SaveUse == SaveUse.Create;
         if (plan.HoldOnFailure && (result.DutyFailed || result.Aborted))
             return new(false, result.EntryFloor, false, false, "診斷已停止；保留副本與存檔，等待人工處理。");
+        if (result.DutyFailed)
+            return plan.ContinueOnFailure
+                ? new(false, ownsSave ? plan.StartFloor : 0, ownsSave, true, string.Empty)
+                : new(false, result.EntryFloor, false, false, "本次攻略失敗，未計完成次數。");
         if (result.Aborted)
             return new(false, plan.StartFloor, ownsSave, false, "本次入本已中止，未計完成次數。");
-        if (result.DutyFailed)
-            return plan.Mode == FarmingMode.DeepProgression
-                ? new(false, plan.StartFloor, true, true, string.Empty)
-                : new(false, plan.StartFloor, ownsSave, false, "本次攻略失敗，未計完成次數。");
         if (plan.ReusesSave)
             return new(result.HarvestCompleted, 0, false, false,
                 result.HarvestCompleted ? string.Empty : "採集未正常收尾，未計完成次數。");

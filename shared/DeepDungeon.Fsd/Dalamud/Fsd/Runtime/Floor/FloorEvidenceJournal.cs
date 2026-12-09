@@ -381,12 +381,8 @@ internal sealed class FloorEvidenceSession
             ObserveHoard(dd, indicator, ExactHoardObservationSource.Indicator, relativeMilliseconds);
         }
 
-        for (int i = 0; i < snapshot.Chests.Count; i++)
-        {
-            var chest = snapshot.Chests[i];
-            if (chest.Kind == FloorChestKind.Banded)
-                ObserveHoard(dd, chest.Object, ExactHoardObservationSource.Banded, relativeMilliseconds);
-        }
+        foreach (var chest in snapshot.BandedChests)
+            ObserveHoard(dd, chest, ExactHoardObservationSource.Banded, relativeMilliseconds);
 
         for (int i = 0; i < snapshot.SightTrapIndicators.Count; i++)
             ObserveTrap(dd, snapshot.SightTrapIndicators[i], relativeMilliseconds);

@@ -58,9 +58,8 @@ internal sealed class CoordPipeline
     /// <summary>Last fact-selected objective kind — for ledger/reporting,
     /// not for control flow.</summary>
     internal FloorObjectiveKind SelectedObjective => _selectedObjective;
-    /// <summary>The chest attempt the bound work op owns, if any — the
-    /// controller's item/overcap channel binds to this, not a sidecar.</summary>
-    internal ChestInteractionAttempt? ActiveChestAttempt => _objectiveOp?.ActiveChestAttempt;
+    internal uint? ChestEntityId => (_objectiveOp as OpenChestOp)?.EntityId;
+    internal Vector3? ChestPosition => _objectiveOp?.ChestPosition;
     private FloorObjectiveKind _selectedObjective = FloorObjectiveKind.None;
 
     internal void Tick(
@@ -171,9 +170,9 @@ internal sealed class CoordPipeline
                     : null,
             });
         }
-        if (navigation.Exhaustion is { } exhaustion && winner is OpenChestOp chest)
+        if (navigation.Exhaustion is { } exhaustion && winner is (OpenChestOp or CollectHoardOp))
         {
-            chest.OnNavUnreachable(exhaustion);
+            winner.OnNavUnreachable(exhaustion);
             RetireObjectiveOp(OpStatus.Failed, native);
         }
 
@@ -352,8 +351,8 @@ internal sealed class CoordPipeline
             op = head.Value.Kind switch
             {
                 ObjectiveSiteKind.ConfirmedChest
-                    => new OpenChestOp(new ChestInteractionTarget(head.Value.Position, head.Value.Chest), token,
-                        overcap: sb.TakeChestOvercapObservation(token.Key)),
+                    => new OpenChestOp((uint)head.Value.ActorId, sb.Floor.ChestLedger, head.Value.Position),
+                ObjectiveSiteKind.BandedHoard => new CollectHoardOp(sb.Floor, head.Value.Position),
                 ObjectiveSiteKind.Passage
                     => new ExitPassageOp(
                         facts.PassageDestination ?? head.Value.Position,
@@ -365,7 +364,7 @@ internal sealed class CoordPipeline
                         () => _lastFacts.PassageActorPosition, head.Value.ActorId),
                 ObjectiveSiteKind.Quota
                     => new ChaseMobsOp(FloorObjectiveKind.FinishCombatBeforePassage),
-                _ => new SiteWorkOp(head.Value, token, () => sb.KnowledgeHoardAcquired),
+                _ => new SiteWorkOp(head.Value, token, () => sb.Floor.HoardProjection.Fact is HoardFact.Revealed or HoardFact.Acquired),
             };
             _workOperations[token] = op;
         }
@@ -415,8 +414,7 @@ internal sealed class CoordPipeline
                 OpStatus.PolicySkipped => SiteWorkOutcome.PolicySkipped,
                 _ => SiteWorkOutcome.Cancelled,
             };
-            wsb.ReportWorkOutcome(_boundToken, site, outcome, _objectiveOp?.Failure, _objectiveOp?.ActiveChestAttempt,
-                (_objectiveOp as OpenChestOp)?.Exhaustion);
+            wsb.ReportWorkOutcome(_boundToken, site, outcome, _objectiveOp?.Failure, _objectiveOp?.Exhaustion);
         }
         // Terminal outcome (success / failure / skip / cancel): the
         // execution attempt is done — release the cached op. Failed work
@@ -435,10 +433,6 @@ internal sealed class CoordPipeline
             key = retiredToken.Key,
             attempt = retiredToken.Attempt,
             state = _objectiveOp?.Describe(),
-            interactionCalls = _objectiveOp?.ActiveChestAttempt?.InteractionCallCount,
-            nativeDispatches = _objectiveOp?.ActiveChestAttempt?.NativeDispatchCount,
-            lastNativeReturn = _objectiveOp?.ActiveChestAttempt?.LastNativeReturn,
-            lastInteractionRejection = _objectiveOp?.ActiveChestAttempt?.LastRejectionReason,
         });
         _objectiveOp?.OnRetired();
         _objectiveOp = null;

@@ -85,12 +85,7 @@ internal sealed unsafe class SiteSearchBoundary
 
     internal SiteWorkToken HeadToken => _driver.HeadToken;
 
-    internal ChestInteractionAttempt? TakeChestOvercapObservation(string key) =>
-        _driver.TakeChestOvercapObservation(key);
-
-    /// <summary>Floor's native hoard acquisition as knowledge sees it —
-    /// fed to reveal ops whose postcondition includes acquisition.</summary>
-    internal bool KnowledgeHoardAcquired => _driver.KnowledgeHoardAcquired;
+    internal FloorKnowledge Floor => _driver.Floor;
 
     /// <summary>Pipeline→scheduler channel: the bound op reports whether
     /// a meaningful action is in progress; the scheduler preserves the
@@ -103,8 +98,8 @@ internal sealed unsafe class SiteSearchBoundary
     /// <summary>Typed outcome for a captured work token — updates the
     /// original floor work, never a different head.</summary>
     internal void ReportWorkOutcome(SiteWorkToken token, ObjectiveSite site, SiteWorkOutcome outcome, FailureKind? failure,
-        ChestInteractionAttempt? chest, NavigationRegionExhaustion? exhaustion) =>
-        _driver.ReportWorkOutcome(token, site, outcome, failure, _evidence(), chest, exhaustion);
+        NavigationRegionExhaustion? exhaustion) =>
+        _driver.ReportWorkOutcome(token, site, outcome, failure, _evidence(), exhaustion);
 
     internal static int ReadStoneCount(InstanceContentDeepDungeon* dd)
     {

@@ -8,7 +8,7 @@ public enum FloorItemUsePurpose
 {
     Automatic, GoldChestOvercap, SilverChestOvercap,
     NaturalReveal = 4, NaturalPoisonfruit = 6, NaturalPassageMazeroot,
-    BossSerenity = 9, FloorClear, Progression
+    BossSerenity = 9, FloorClear, Progression, HohPassage
 }
 
 public readonly record struct FloorItemUseKey(FloorItemUseKind Kind, uint ItemId);

@@ -16,8 +16,7 @@ namespace DeepDungeon.Fsd.Dalamud.GameState
 		private const float RoomLayerTolerance = 8f;
 
 		private byte _cachedFloor = 255;
-		private ushort _cachedTerritory;
-		private int _cachedLayout = -1;
+		private FloorMapKey? _cachedKey;
 		private readonly Dictionary<int, List<Vector3>> _trapsByRoom = new();
 
 		public unsafe IReadOnlyList<Vector3> GetTrapPositionsForRoom(InstanceContentDeepDungeon* dd, int roomIndex)
@@ -34,33 +33,23 @@ namespace DeepDungeon.Fsd.Dalamud.GameState
 
 		private unsafe void EnsureRoomIndex(InstanceContentDeepDungeon* dd)
 		{
-			if (dd == null)
+			var key = dd == null ? null : FloorMapKey.For(dd);
+			if (key.HasValue && _cachedKey == key && _cachedFloor == dd->Floor)
 				return;
-
-			ushort territory = (ushort)Service.ClientState.TerritoryType;
-			if (_cachedFloor == dd->Floor &&
-			    _cachedTerritory == territory &&
-			    _cachedLayout == dd->ActiveLayoutIndex)
-				return;
-
-			_cachedFloor = dd->Floor;
-			_cachedTerritory = territory;
-			_cachedLayout = dd->ActiveLayoutIndex;
-			RebuildRoomIndex(dd);
-		}
-
-		private unsafe void RebuildRoomIndex(InstanceContentDeepDungeon* dd)
-		{
 			_trapsByRoom.Clear();
-
-			IndexPositions(dd, PalantirData.GetCandidatePositionsCurrentTerritory(), _trapsByRoom);
+			_cachedKey = null;
+			if (key is not { } layout || FloorMap.Get(layout, dd->Floor) is not { } map)
+				return;
+			IndexPositions(map.Centers, PalantirData.GetCandidatePositionsCurrentTerritory(), _trapsByRoom);
+			_cachedFloor = dd->Floor;
+			_cachedKey = layout;
 		}
 
-		private static unsafe void IndexPositions(InstanceContentDeepDungeon* dd, IReadOnlyList<Vector3> positions, Dictionary<int, List<Vector3>> target)
+		private static void IndexPositions(Vector3?[] centers, IReadOnlyList<Vector3> positions, Dictionary<int, List<Vector3>> target)
 		{
 			for (int i = 0; i < positions.Count; i++)
 			{
-				int roomIndex = FindRoomContaining(dd, positions[i]);
+				int roomIndex = FindRoomContaining(centers, positions[i]);
 				if (roomIndex < 0)
 					continue;
 
@@ -85,11 +74,13 @@ namespace DeepDungeon.Fsd.Dalamud.GameState
 			}
 		}
 
-		private static unsafe int FindRoomContaining(InstanceContentDeepDungeon* dd, Vector3 position)
+		private static int FindRoomContaining(Vector3?[] centers, Vector3 position)
 		{
-			for (int roomIndex = 0; roomIndex < 25; roomIndex++)
+			int bestRoom = -1;
+			float bestDistance = float.PositiveInfinity;
+			for (int roomIndex = 0; roomIndex < centers.Length; roomIndex++)
 			{
-				if (!MapPos.TryGetRoomCenter(dd, roomIndex, out var center))
+				if (centers[roomIndex] is not { } center)
 				{
 					continue;
 				}
@@ -100,11 +91,15 @@ namespace DeepDungeon.Fsd.Dalamud.GameState
 				if (MathF.Abs(dy) > RoomLayerTolerance)
 					continue;
 
-				if (dx * dx + dz * dz <= RoomRadius * RoomRadius)
-					return roomIndex;
+				float distance = dx * dx + dz * dz;
+				if (distance <= RoomRadius * RoomRadius && distance < bestDistance)
+				{
+					bestRoom = roomIndex;
+					bestDistance = distance;
+				}
 			}
 
-			return -1;
+			return bestRoom;
 		}
 	}
 }

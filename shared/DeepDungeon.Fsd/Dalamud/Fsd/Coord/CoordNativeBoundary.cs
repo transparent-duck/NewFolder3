@@ -26,7 +26,7 @@ internal sealed class RealNativeBoundary : INativeBoundary
     private readonly Func<FsdChestInteraction?> _chest;
     private readonly Func<SiteSearchBoundary?> _search;
     private readonly Func<Vector3, bool, EnemyChaseTarget?> _chase;
-    private readonly Func<ChestInteractionAttempt, ChestOvercapProgress>? _chestOvercap;
+    private readonly Func<ChestEntry, ChestOvercapProgress> _chestOvercap;
     private readonly Func<EncounterPlanningSnapshot, (Vector3 Position, float Radius)?>? _selectEncounter;
     private readonly Func<AttackTargetVerb, NavOutcome> _attack;
 
@@ -37,7 +37,7 @@ internal sealed class RealNativeBoundary : INativeBoundary
         Func<SiteSearchBoundary?> search,
         Func<Vector3, bool, EnemyChaseTarget?> chase,
         Func<AttackTargetVerb, NavOutcome> attack,
-        Func<ChestInteractionAttempt, ChestOvercapProgress>? chestOvercap = null,
+        Func<ChestEntry, ChestOvercapProgress> chestOvercap,
         Func<EncounterPlanningSnapshot, (Vector3 Position, float Radius)?>? selectEncounter = null)
     {
         _surface = surface;
@@ -55,12 +55,6 @@ internal sealed class RealNativeBoundary : INativeBoundary
 
     public EnemyChaseTarget? ChaseTarget(Vector3 playerPos, bool allowNewTargets) =>
         _chase(playerPos, allowNewTargets);
-
-    public ChestPositionObservation ObserveChestPosition(
-        ChestInteractionAttempt attempt, FloorObjectEvidenceSnapshot? evidence) =>
-        _chest() is { } chest
-            ? chest.ObserveChestPosition(attempt, evidence)
-            : default;
 
     public SiteSearchBoundary? Search => _search();
 
@@ -111,33 +105,8 @@ internal sealed class RealNativeBoundary : INativeBoundary
 
     public string? LastNavFailure => _surface().Failure;
 
-    public bool IsChestAccepted(ChestInteractionAttempt attempt, FloorObjectEvidenceSnapshot? evidence,
-        out ChestLifecycleSnapshot snapshot)
-    {
-        snapshot = default;
-        return _chest()?.IsAccepted(attempt, attempt.Waypoint, evidence, out snapshot, out _) == true;
-    }
-
-    public bool IsChestTargetMissing(ChestInteractionAttempt attempt, FloorObjectEvidenceSnapshot? evidence) =>
-        evidence != null && _chest()?.IsTargetMissing(attempt, evidence) == true;
-
-    public bool TryChestInteract(ChestInteractionAttempt attempt, FloorObjectEvidenceSnapshot evidence,
-        out ChestLifecycleSnapshot snapshot, out bool retry)
-    {
-        snapshot = default;
-        retry = false;
-        return _chest()?.TryInteract(attempt, evidence, out snapshot, out retry) == true;
-    }
-
-    public float ChestOpenTimeoutSeconds(ChestInteractionTarget waypoint) =>
-        _chest()?.GetOpenTimeoutSeconds(waypoint) ?? 30f;
-
-    public bool CanStartChest(ChestInteractionAttempt attempt) =>
-        _chest()?.CanStart(attempt, attempt.Waypoint) == true;
-
-    /// <summary>Overcap relief lives on the controller — the injected
-    /// delegate supplies the existing item-policy decision; without it the
-    /// chest proceeds as Ready (legacy callers unchanged).</summary>
-    public ChestOvercapProgress ResolveChestOvercap(ChestInteractionAttempt attempt) =>
-        _chestOvercap?.Invoke(attempt) ?? ChestOvercapProgress.Ready;
+    public NavigationRange ChestRange => _chest()!.Range;
+    public bool DispatchChest(FloorObjectEvidence target, FloorChestKind? kind, DateTime now, ref DateTime lastDispatch) =>
+        _chest()!.TryDispatch(target, kind, now, ref lastDispatch);
+    public ChestOvercapProgress ResolveChestOvercap(ChestEntry entry) => _chestOvercap(entry);
 }

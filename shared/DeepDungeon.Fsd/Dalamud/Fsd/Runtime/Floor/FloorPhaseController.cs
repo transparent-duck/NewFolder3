@@ -285,7 +285,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 
                 if (_ctx.StatusIsError) return;
                 if (activeRuntime.TryFinishHarvest(dd)) return;
-                if (activeRuntime.TryUseHohMagicite(dd))
+                if (activeRuntime.TryUseHohMagicite(dd) || activeRuntime.PrepareHohPassage(dd))
                 {
                     CancelActiveMovement();
                     return;
@@ -444,7 +444,9 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 					materialChanged = refresh.MaterialChanged,
 					scanCompleted = refresh.ScanCompleted,
 					scannedObjectCount = snapshot?.ScannedObjectCount ?? 0,
-					chestCount = snapshot?.Chests.Count ?? 0,
+					chestCount = (snapshot?.Chests.Count ?? 0) + (snapshot?.BandedChests.Count ?? 0),
+                    bandedChestCount = snapshot?.BandedChests.Count ?? 0,
+                    bandedTargetable = snapshot?.BandedChests.Count > 0 ? snapshot.BandedChests[0].IsTargetable : (bool?)null,
 					hoardIndicatorCount = snapshot?.HoardIndicators.Count ?? 0,
 					sightTrapIndicatorCount = snapshot?.SightTrapIndicators.Count ?? 0,
 					passageActorCount = snapshot?.PassageActors.Count ?? 0,
@@ -822,8 +824,19 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 				_floorRuntime?.ObjectEvidence.Invalidate();
 
 			RecordReplayEvent("chat-watchers-state", info);
-			if (info.Reason == "LogMessage7274Observed")
-				_floorRuntime?.Survey.EvidenceSession?.ObserveSemanticMessage(7274, accepted: false);
+            if (info.Reason == "LogMessage7274Observed")
+            {
+                bool scoped = _floorRuntime is { IsDisposed: false } runtime && _ctx != null &&
+                    !_ctx.Duty.IsTransitioning && !DutyState.IsClientTransitioning && _ctx.Duty.IsInDuty &&
+                    _ctx.Duty.DungeonId == runtime.DungeonId && _ctx.Duty.Floor == runtime.Floor &&
+                    _ctx.Knowledge.Floor?.Generation == runtime.Generation;
+                if (scoped)
+                {
+                    _ctx!.Knowledge.Floor!.ObserveHoardRevealed();
+                    RequestPlanRefresh(info.Reason);
+                }
+                _floorRuntime?.Survey.EvidenceSession?.ObserveSemanticMessage(7274, accepted: scoped);
+            }
 
 			switch (info.Reason)
 			{

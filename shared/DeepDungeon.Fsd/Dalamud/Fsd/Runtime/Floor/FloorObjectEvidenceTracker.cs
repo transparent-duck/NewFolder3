@@ -12,8 +12,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 	{
 		Bronze,
 		Silver,
-		Gold,
-		Banded
+		Gold
 	}
 
 	internal readonly record struct FloorObjectEvidence(
@@ -30,8 +29,6 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 	internal readonly record struct FloorChestEvidence(
 		FloorObjectEvidence Object,
 		FloorChestKind Kind,
-		bool NativeStateAvailable,
-		NativeTreasureCompletionKind NativeCompletionKind,
 		Treasure.TreasureState State,
 		Treasure.TreasureFlags Flags);
 
@@ -50,6 +47,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 		Vector3? PlayerPosition,
 		int ScannedObjectCount,
 		IReadOnlyList<FloorChestEvidence> Chests,
+		IReadOnlyList<FloorObjectEvidence> BandedChests,
 		IReadOnlyList<FloorHoardIndicatorEvidence> HoardIndicators,
 		IReadOnlyList<FloorObjectEvidence> SightTrapIndicators,
 		IReadOnlyList<FloorObjectEvidence> PassageActors);
@@ -104,6 +102,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 			Vector3? playerPosition = Service.LocalPlayer?.Position;
 			try
 			{
+				var banded = new List<FloorObjectEvidence>();
 				var chests = new List<FloorChestEvidence>();
 				var hoardIndicators = new List<FloorHoardIndicatorEvidence>();
 				var sightTrapIndicators = new List<FloorObjectEvidence>();
@@ -126,21 +125,14 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
                             PassageLocator.IsPassageBase(obj.BaseId)
                             ? ((EventObject*)obj.Address)->SharedTimelineState : (ushort)0);
 
-					if (FsdChestInteraction.TryClassify(obj, out var chestKind))
+					if (FsdChestInteraction.IsBanded(obj)) banded.Add(evidence);
+					else if (FsdChestInteraction.TryClassify(obj, out var chestKind))
 					{
 						bool isTreasureObject = obj.ObjectKind == global::Dalamud.Game.ClientState.Objects.Enums.ObjectKind.Treasure;
-						bool isEventObject = obj.ObjectKind == global::Dalamud.Game.ClientState.Objects.Enums.ObjectKind.EventObj;
 						var treasure = isTreasureObject ? (Treasure*)obj.Address : null;
-						var completionKind = isTreasureObject
-							? NativeTreasureCompletionKind.TreasureState
-							: isEventObject
-								? NativeTreasureCompletionKind.EventObjectTargetable
-								: NativeTreasureCompletionKind.Unavailable;
 						chests.Add(new FloorChestEvidence(
 							evidence,
 							chestKind,
-							completionKind != NativeTreasureCompletionKind.Unavailable,
-							completionKind,
 							treasure != null ? treasure->State : Treasure.TreasureState.Unopened,
 							treasure != null ? treasure->Flags : Treasure.TreasureFlags.None));
 					}
@@ -163,6 +155,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 
 				bool changed = Current == null ||
 				               !Current.Available ||
+				               !ObjectSequenceEqual(Current.BandedChests, banded) ||
 				               !ChestSequenceEqual(Current.Chests, chests) ||
 				               !HoardIndicatorSequenceEqual(Current.HoardIndicators, hoardIndicators) ||
 				               !ObjectSequenceEqual(Current.SightTrapIndicators, sightTrapIndicators) ||
@@ -176,6 +169,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 					playerPosition,
 					scannedObjectCount,
 					chests.ToArray(),
+					banded.ToArray(),
 					hoardIndicators.ToArray(),
 					sightTrapIndicators.ToArray(),
 					passageActors.ToArray());
@@ -193,6 +187,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 					playerPosition,
 					scannedObjectCount,
 					Array.Empty<FloorChestEvidence>(),
+					Array.Empty<FloorObjectEvidence>(),
 					Array.Empty<FloorHoardIndicatorEvidence>(),
 					Array.Empty<FloorObjectEvidence>(),
 					Array.Empty<FloorObjectEvidence>());
@@ -255,8 +250,6 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 			{
 				if (!MaterialEquals(left[i].Object, right[i].Object) ||
 				    left[i].Kind != right[i].Kind ||
-				    left[i].NativeStateAvailable != right[i].NativeStateAvailable ||
-				    left[i].NativeCompletionKind != right[i].NativeCompletionKind ||
 				    left[i].State != right[i].State ||
 				    left[i].Flags != right[i].Flags)
 				{

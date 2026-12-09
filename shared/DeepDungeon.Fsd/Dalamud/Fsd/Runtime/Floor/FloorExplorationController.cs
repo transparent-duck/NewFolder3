@@ -46,7 +46,7 @@ internal sealed partial class FloorExplorationController : IDisposable
     private FloorPhase _phase { get => _getPhase(); set => _setPhase(value); }
     private string _status { get => _getStatus(); set => _setStatus(value); }
     private bool _nativeIntuitionActive => _getNativeIntuition();
-    internal Vector3? CameraChestPosition => _coordPipeline?.ActiveChestAttempt?.Waypoint.Position;
+    internal Vector3? CameraChestPosition => _coordPipeline?.ChestPosition;
     private string _blockedMovementOperation = string.Empty;
     private static readonly TimeSpan GeneralTickInterval = TimeSpan.FromMilliseconds(500);
     private Vector3 ResolvePassageWalkingPosition(Vector3 actor) => _passageDestination.Resolve(actor, Generation);
@@ -226,13 +226,6 @@ bool primaryOwnsOperation = true)
             // to describe the work.
             _siteDriver.ChasePositionProvider =
                 () => _chaseHelper?.LastTarget is { } lt ? lt.LivePosition : null;
-            var siteOpts = SnapshotRunOptions();
-            _siteDriver.Configure(new Coord.ObjectiveSiteSource.ObjectiveSiteFilter(
-                OpenBronze: siteOpts.OpenBronze,
-                OpenSilver: siteOpts.OpenSilver,
-                OpenGold: siteOpts.OpenGold,
-                Banded: siteOpts.BandedEnabled,
-                HuntMobs: true, ProbeRooms: true, Exit: true));
             _siteDriver.SetNormalGraph(NormalGraph);
             _siteDriver.SetNavigationMap(_navBitmap);
             if (UsesSiteCoordination && _ctx != null)
@@ -525,9 +518,6 @@ bool primaryOwnsOperation = true)
                 if (MapPos.TryGetRoomCenter(dd, passageRoomIdx, out var center))
                     passageCenter = center;
             }
-            // Ownership is published BEFORE the pipeline tick — a chest
-            // interaction dispatched inside it can synchronously raise an
-            // overcap event whose handlers read CurrentInteractionAttempt.
             var takeoverChanged = !_coordTookOver;
             _coordTookOver = true;
             if (!coordPlayer.IsDead && _coordRecoveryController is { } recovery)
@@ -621,6 +611,8 @@ bool primaryOwnsOperation = true)
     /// sight positions, observed banded, exact reveal. Knowledge updates
     /// only mark the route dirty; nothing here replans or moves.
     /// </summary>
+    private bool _roomBindingsPending;
+
     internal unsafe void IngestKnowledge(InstanceContentDeepDungeon* dd)
     {
         var knowledge = _ctx?.Knowledge;
@@ -641,6 +633,15 @@ bool primaryOwnsOperation = true)
         ObserveIntuitionUse(fk, dd->Floor);
         ObserveHoardCount(dd, "coord-ingest");
 
+        var centers = NormalGraph?.GetCompleteCenters(dd);
+        if (centers == null)
+            _roomBindingsPending = true;
+        else if (_roomBindingsPending)
+        {
+            fk.BindPendingRooms(centers);
+            _roomBindingsPending = false;
+        }
+
         var evidence = ObjectEvidence.Current;
         if (evidence?.Available != true)
             return;
@@ -648,13 +649,22 @@ bool primaryOwnsOperation = true)
             fk.ObserveSightPosition(new RawWorldPosition(trap.Position.X, trap.Position.Y, trap.Position.Z));
         // Chest entities/kind/position persist across object unload — the
         // point is knowledge, never a live pointer.
-        foreach (var chest in evidence.Chests)
+        if (fk.ChestLedger.Sequence != evidence.RefreshSequence)
         {
-            fk.ObserveChest(chest.Object.EntityId, (int)chest.Kind,
-                chest.Object.Position,
-                RoomIndexOf(dd, chest.Object.Position) ?? -1);
-            if (chest.Kind == FloorChestKind.Banded)
-                fk.ObserveBanded(chest.Object.Position);
+            foreach (var chest in evidence.Chests)
+            {
+                int room = fk.ChestLedger.Entries.TryGetValue(chest.Object.EntityId, out var seen) &&
+                    seen.RoomIndex >= 0 && seen.Position == chest.Object.Position
+                    ? seen.RoomIndex : RoomGraph.GetRoomIndexForPosition(centers, chest.Object.Position);
+                fk.ChestLedger.Observe(chest, room, evidence.RefreshSequence);
+            }
+            if (fk.ChestLedger.FinishScan(evidence)) fk.Bump();
+            foreach (var chest in evidence.BandedChests)
+            {
+                int room = fk.ObservedBandedChest is { RoomIndex: >= 0 } seen && seen.Position == chest.Position
+                    ? seen.RoomIndex : RoomGraph.GetRoomIndexForPosition(centers, chest.Position);
+                fk.ObserveBanded(chest, room);
+            }
         }
         // Preserve same-floor reveal evidence across object unload. The
         // hoard counter retires it even if a marker lingers after acquisition.
@@ -664,7 +674,7 @@ bool primaryOwnsOperation = true)
         {
             var had = fk.ExactHoardPosition;
             fk.SetExactHoard(indicator.Value.Position,
-                RoomIndexOf(dd, indicator.Value.Position));
+                RoomGraph.GetRoomIndexForPosition(centers, indicator.Value.Position) is >= 0 and var room ? room : null);
             if (!had.HasValue && fk.ExactHoardPosition.HasValue)
                 RecordReplayEvent("cached-hoard-indicator-updated", new
                 {
@@ -673,23 +683,6 @@ bool primaryOwnsOperation = true)
                     z = indicator.Value.Position.Z
                 });
         }
-    }
-
-    private unsafe int? RoomIndexOf(InstanceContentDeepDungeon* dd, Vector3 pos)
-    {
-        // Nearest center within the 30m disk — adjacent room centers'
-        // disks overlap, so first-match order must not pick the room.
-        var best = -1;
-        var bestD = 30f * 30f;
-        for (var r = 0; r < RoomGraph.MaxRooms; r++)
-            if (MapPos.TryGetRoomCenter(dd, r, out var c))
-            {
-                var dx = c.X - pos.X;
-                var dz = c.Z - pos.Z;
-                var d = dx * dx + dz * dz;
-                if (d < bestD) { bestD = d; best = r; }
-            }
-        return best < 0 ? null : best;
     }
 
     /// <summary>Coord-mode permissions: movement and the primary channel
@@ -946,8 +939,9 @@ bool primaryOwnsOperation = true)
         });
     }
 
-    private ChestInteractionAttempt? CurrentInteractionAttempt => _coordPipeline?.ActiveChestAttempt;
-    internal const float SilverWaitTimeoutSeconds = 30.0f;
+    private ChestEntry? RecentChest(FloorChestKind kind) => _ctx?.Knowledge.Floor?.ChestLedger.Recent(kind, DateTime.UtcNow);
+    private ChestEntry? ActiveChest => _coordPipeline?.ChestEntityId is { } id &&
+        _ctx?.Knowledge.Floor?.ChestLedger.Entries.TryGetValue(id, out var entry) == true ? entry : null;
     internal const uint StrengthStatusId = 687;
     internal const uint SteelStatusId = 1100;
     internal const uint DeepDungeonCurseStatusId = 1087;
@@ -955,12 +949,12 @@ bool primaryOwnsOperation = true)
 
     internal void HandleGoldChestOvercapObserved(uint? slotIndex)
     {
-        var attempt = CurrentInteractionAttempt;
+        var entry = RecentChest(FloorChestKind.Gold);
         if (!slotIndex.HasValue ||
             this.IsDisposed ||
-            attempt == null ||
-            attempt.EntityId == 0 ||
-            attempt.Waypoint.Kind != FloorChestKind.Gold)
+            entry == null ||
+            entry.EntityId == 0 ||
+            entry.Kind != FloorChestKind.Gold)
         {
             RecordReplayEvent("gold-chest-overcap-rejected", new
             {
@@ -972,15 +966,13 @@ bool primaryOwnsOperation = true)
             return;
         }
 
-        attempt.PendingGoldOvercapSlotIndex = slotIndex.Value;
+        entry.PendingGoldOvercapSlotIndex = slotIndex.Value;
         RecordReplayEvent("gold-chest-overcap-correlated", new
         {
             floor = this.Floor,
             floorGeneration = this.Generation,
-            // The real work's waypoint — the legacy executor's room/context
-            // does not identify coord-owned chests.
-            waypoint = attempt.Waypoint.Position,
-            entityId = attempt.EntityId,
+            waypoint = entry.Position,
+            entityId = entry.EntityId,
             slotIndex = slotIndex.Value
         });
     }
@@ -989,38 +981,38 @@ bool primaryOwnsOperation = true)
     {
         var efw = EventFramework.Instance();
         var dd = efw != null ? efw->GetInstanceContentDeepDungeon() : null;
-        var attempt = CurrentInteractionAttempt;
+        var entry = RecentChest(FloorChestKind.Silver);
         if (dd == null || dd->DeepDungeonId is not (2 or 4) ||
             IsDisposed || this.Floor != dd->Floor ||
-            attempt == null || attempt.EntityId == 0 ||
-            attempt.Waypoint.Kind != FloorChestKind.Silver ||
+            entry == null || entry.EntityId == 0 ||
+            entry.Kind != FloorChestKind.Silver ||
             !stoneRowId.HasValue)
             return;
-        attempt.PendingSilverOvercapStoneRowId = stoneRowId;
+        entry.PendingSilverOvercapStoneRowId = stoneRowId;
         RecordReplayEvent("silver-chest-overcap-correlated", new
         {
             floor = this.Floor,
             floorGeneration = this.Generation,
-            entityId = attempt.EntityId,
+            entityId = entry.EntityId,
             stoneRowId
         });
     }
 
-    private unsafe bool CanClearChestOvercap(ChestInteractionAttempt attempt)
+    private unsafe bool CanClearChestOvercap(ChestEntry entry)
     {
         if (_scopeDd == null) return false;
-        if (attempt.PendingGoldOvercapSlotIndex is { } slot)
+        if (entry.PendingGoldOvercapSlotIndex is { } slot)
             return CanUseGoldOvercapRelief(slot, _scopeDd);
-        return attempt.PendingSilverOvercapStoneRowId.HasValue && SelectSilverOvercapStone(_scopeDd) != 0;
+        return entry.PendingSilverOvercapStoneRowId.HasValue && SelectSilverOvercapStone(_scopeDd) != 0;
     }
 
     private unsafe bool CanUseGoldOvercapRelief(uint slot, InstanceContentDeepDungeon* dd) =>
         FloorItemExecutor.CanUsePomanderOnFloor(slot, dd) &&
         IsPomanderAvailableForFloorUse(slot) && ShouldUseGoldChestOvercapPomander(slot);
 
-    private unsafe Coord.ChestOvercapProgress ResolveCoordChestOvercap(ChestInteractionAttempt attempt)
+    private unsafe Coord.ChestOvercapProgress ResolveCoordChestOvercap(ChestEntry entry)
     {
-        if (attempt.PendingGoldOvercapSlotIndex == null && attempt.PendingSilverOvercapStoneRowId == null)
+        if (entry.PendingGoldOvercapSlotIndex == null && entry.PendingSilverOvercapStoneRowId == null)
             return Coord.ChestOvercapProgress.Ready;
         var dd = _scopeDd;
         if (dd == null) return Coord.ChestOvercapProgress.Waiting;
@@ -1029,12 +1021,11 @@ bool primaryOwnsOperation = true)
         // channel alone owns dispatch, confirmation and retry.
         bool itemPending = ItemUse.Pending != null;
         bool dispatchReady = !ItemUse.DispatchedThisUpdate && CanAttemptPomanderUse();
-        if (attempt.PendingGoldOvercapSlotIndex is { } slot)
+        if (entry.PendingGoldOvercapSlotIndex is { } slot)
         {
             if (_pomanderManager.GetCount(slot) < 3)
             {
-                attempt.PendingGoldOvercapSlotIndex = null;
-                attempt.NextInteractAt = DateTime.MinValue;
+                entry.PendingGoldOvercapSlotIndex = null;
                 return Coord.ChestOvercapProgress.Ready;
             }
             if (itemPending) return Coord.ChestOvercapProgress.Waiting;
@@ -1048,8 +1039,7 @@ bool primaryOwnsOperation = true)
         {
             if (SiteSearchBoundary.ReadStoneCount(dd) < 3)
             {
-                attempt.PendingSilverOvercapStoneRowId = null;
-                attempt.NextInteractAt = DateTime.MinValue;
+                entry.PendingSilverOvercapStoneRowId = null;
                 return Coord.ChestOvercapProgress.Ready;
             }
             if (itemPending) return Coord.ChestOvercapProgress.Waiting;
@@ -1110,7 +1100,7 @@ bool primaryOwnsOperation = true)
 
     private unsafe void TryUseGeneralAutoPomander(InstanceContentDeepDungeon* dd)
     {
-        if (CurrentInteractionAttempt is { PendingGoldOvercapSlotIndex: not null } or { PendingSilverOvercapStoneRowId: not null })
+        if (ActiveChest is { PendingGoldOvercapSlotIndex: not null } or { PendingSilverOvercapStoneRowId: not null })
             return;
 
         var decision = GeneralAutoPomanderPlanner.Decide(BuildGeneralAutoPomanderSnapshot(allowStatusOverlap: false, HasHarmfulFloorEffect(dd)));
@@ -1125,7 +1115,7 @@ bool primaryOwnsOperation = true)
         // another Intuition/Sight. Coverage exhaustion stays eligible.
         if (cfk == null || cfk.HoardAcquired || cfk.ChatSaysNoHoard ||
             cfk.InheritedNoHoardInferred ||
-            cfk.ObservedBandedPositions.Count > 0 ||
+            cfk.HoardRevealed ||
             cfk.EvidenceState is HoardEvidenceState.IntuitionNoHoard
                 or HoardEvidenceState.Disabled
                 or HoardEvidenceState.AlreadyOpened

@@ -293,11 +293,7 @@ internal sealed class FloorSurveyController : IDisposable
     	InstanceContentDeepDungeon* dd,
     	Vector3 position)
     {
-    	IReadOnlyList<int>? rooms = _normalGraph?.ReachableRooms;
-    	if (rooms == null)
-    		return false;
-
-    	int roomIndex = RoomGraph.GetRoomIndexForPosition(dd, position, rooms, -1);
+        int roomIndex = RoomGraph.GetRoomIndexForPosition(_normalGraph?.GetCompleteCenters(dd), position);
     	if (roomIndex < 0)
     		return false;
 
@@ -326,15 +322,11 @@ internal sealed class FloorSurveyController : IDisposable
     	Vector3 exactHoardPosition)
     {
     	DetailedMapCatalog? catalog = _ctx?.DetailedMap.Catalog;
-    	IReadOnlyList<int>? rooms = _normalGraph?.ReachableRooms;
-    	if (catalog == null || rooms == null)
+        var centers = _normalGraph?.GetCompleteCenters(dd);
+        if (catalog == null || centers == null)
     		return false;
 
-    	int roomIndex = RoomGraph.GetRoomIndexForPosition(
-    		dd,
-    		exactHoardPosition,
-    		rooms,
-    		-1);
+        int roomIndex = RoomGraph.GetRoomIndexForPosition(centers, exactHoardPosition);
     	if (roomIndex < 0)
     		return false;
 
@@ -492,15 +484,11 @@ internal sealed class FloorSurveyController : IDisposable
 
     	if (!NaturalCandidateUniverseResolved)
     	{
-    		IReadOnlyList<int>? rooms = _normalGraph?.ReachableRooms;
-    		if (rooms == null)
+            var centers = _normalGraph?.GetCompleteCenters(dd);
+            if (centers == null)
     			return;
 
-    		int hoardRoomIndex = RoomGraph.GetRoomIndexForPosition(
-    			dd,
-    			exactHoardPosition,
-    			rooms,
-    			-1);
+            int hoardRoomIndex = RoomGraph.GetRoomIndexForPosition(centers, exactHoardPosition);
     		if (hoardRoomIndex < 0)
     			return;
 

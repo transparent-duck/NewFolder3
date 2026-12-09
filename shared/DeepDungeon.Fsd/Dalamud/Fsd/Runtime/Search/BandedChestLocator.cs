@@ -36,46 +36,20 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Search
 
 			var me = Service.LocalPlayer;
 			float bestD2 = float.MaxValue;
-			for (int i = 0; i < evidence.Chests.Count; i++)
+			for (int i = 0; i < evidence.BandedChests.Count; i++)
 			{
-				var chest = evidence.Chests[i];
-				if (chest.Kind != FloorChestKind.Banded || !chest.Object.IsTargetable)
+				var chest = evidence.BandedChests[i];
+				if (!chest.IsTargetable)
 					continue;
 				if (me == null)
 				{
-					position = chest.Object.Position;
+					position = chest.Position;
 					return true;
 				}
-				float d2 = DistanceSquaredXZ(chest.Object.Position, me.Position);
+				float d2 = DistanceSquaredXZ(chest.Position, me.Position);
 				if (d2 < bestD2)
 				{
-					position = chest.Object.Position;
-					bestD2 = d2;
-				}
-			}
-			return true;
-		}
-
-		/// <summary>
-		/// Finds the nearest banded coffer within the given radius of a point, if any.
-		/// </summary>
-		public static bool TryFindNearestAround(FloorObjectEvidenceSnapshot evidence, Vector3 around, float radius, out Vector3? position)
-		{
-			position = null;
-			if (!evidence.Available)
-				return false;
-
-			float r2 = radius * radius;
-			float bestD2 = float.MaxValue;
-			for (int i = 0; i < evidence.Chests.Count; i++)
-			{
-				var chest = evidence.Chests[i];
-				if (chest.Kind != FloorChestKind.Banded || !chest.Object.IsTargetable)
-					continue;
-				float d2 = DistanceSquaredXZ(chest.Object.Position, around);
-				if (d2 <= r2 && d2 < bestD2)
-				{
-					position = chest.Object.Position;
+					position = chest.Position;
 					bestD2 = d2;
 				}
 			}
