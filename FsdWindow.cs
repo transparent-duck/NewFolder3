@@ -29,6 +29,7 @@ internal sealed class FsdWindow : Window
             ImGui.Spacing();
             ImGui.TextWrapped("它也許可以幫助你挖到一些寶藏並成為死靈術士.");
             ImGui.TextWrapped("請啟用輸出外掛的非戰鬥時對選中目標主動攻擊.");
+            ImGui.TextWrapped("非妖宮建議關閉輸出插件的 AoE 避免引到輕鬆置你於死地的怪.");
             ImGui.TextWrapped("請關閉任意其他外掛的");
             ImGui.BulletText("目標選擇.");
             ImGui.BulletText("攻擊未選中的目標.");
