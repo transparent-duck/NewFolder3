@@ -27,9 +27,15 @@ internal sealed class FsdWindow : Window
             ImGui.Spacing();
             ImGui.Separator();
             ImGui.Spacing();
-            ImGui.TextWrapped("它也許可以幫助你挖到一些寶藏並成為死靈術士");
-            ImGui.TextWrapped("請啟用你所用輸出外掛的非戰鬥時主動攻擊能力.\n請關閉任意其他外掛的目標選擇.\n請關閉任意其他外掛的移動速度修正.");
-            ImGui.TextWrapped("死靈術士需要強強PC, 請勿制限低幀");
+            ImGui.TextWrapped("它也許可以幫助你挖到一些寶藏並成為死靈術士.");
+            ImGui.TextWrapped("請啟用輸出外掛的非戰鬥時對選中目標主動攻擊.");
+            ImGui.TextWrapped("請關閉任意其他外掛的");
+            ImGui.BulletText("目標選擇.");
+            ImGui.BulletText("攻擊未選中的目標.");
+            ImGui.BulletText("移動速度修正.");
+            ImGui.BulletText("自動躲避, 如 Bossmod Reborn.");
+            ImGui.Spacing();
+            ImGui.TextWrapped("死靈術士需要強強 PC, 請勿制限低幀.");
             ImGui.EndTabItem();
         }
 
