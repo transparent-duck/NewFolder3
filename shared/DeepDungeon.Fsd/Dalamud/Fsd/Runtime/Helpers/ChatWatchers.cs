@@ -38,6 +38,8 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Helpers
 		public bool UsedIntuitionThisFloor { get; private set; }
 		public long SightLogSequence { get; private set; }
 		public long MazerootLogSequence { get; private set; }
+		internal (uint Id, DateTime At) LastInteractionBlock { get; private set; }
+		internal DateTime LastChestOvercap { get; private set; }
 		public event Action<StateChangedInfo>? StateChanged;
 
 		public void BeginReadyFloor()
@@ -49,6 +51,8 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Helpers
 			_expectedIntuition = default;
 			SightLogSequence = 0;
 			MazerootLogSequence = 0;
+			LastInteractionBlock = default;
+			LastChestOvercap = default;
 			NotifyStateChanged("BeginReadyFloor");
 		}
 
@@ -108,26 +112,35 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Helpers
 
 		private void OnLogMessage(NativeDeepDungeonLogMessage message)
 		{
+			if (message.Id is 7222 or 9208 or 10287)
+				LastChestOvercap = DateTime.UtcNow;
 			switch (message.Id)
 			{
+				case 1308:
+				case 1315:
+					LastInteractionBlock = (message.Id, DateTime.UtcNow);
+					break;
 				case 7222:
 					if (message.ParameterCount > 0 && TryMapGoldChestOvercapSlot(message.Value1, out var slotIndex))
 						NotifyStateChanged("GoldChestOvercapObserved", goldChestOvercapSlotIndex: slotIndex);
 					break;
-				case 9208:
-					if (message.ParameterCount > 0 && message.Value1 is >= 1 and <= 4)
+				case 9208:  // DeepDungeonMagicStone
+				case 10287: // DeepDungeonDemiclone (EO demiclones and PT incenses)
+					// The native message identifies a full shared inventory. The
+					// reward row describes the contents, not whether we can use it.
+					if (message.ParameterCount > 0 && message.Value1 != 0)
 						NotifyStateChanged("SilverChestOvercapObserved", silverChestOvercapRowId: message.Value1);
 					break;
 				case 9209:
 					if (message.ParameterCount > 1 && message.Value2 is >= 1 and <= 4)
 						NotifyStateChanged("MagiciteUseObserved", usedMagiciteTypeId: (byte)message.Value2);
 					break;
+				case 10288: // Demiclone rows 1-3. PT incense uses rows 4-5.
+					if (message.ParameterCount > 1 && message.Value2 is >= 1 and <= 3)
+						NotifyStateChanged("DemicloneUseObserved", usedMagiciteTypeId: (byte)message.Value2);
+					break;
 				case 9217:
 					NotifyStateChanged("FalsePassageObserved");
-					break;
-				case 10287:
-					if (message.ParameterCount > 0 && message.Value1 is 4 or 5)
-						NotifyStateChanged("SilverChestOvercapObserved", silverChestOvercapRowId: message.Value1);
 					break;
 				case 7256:
 					SightLogSequence++;

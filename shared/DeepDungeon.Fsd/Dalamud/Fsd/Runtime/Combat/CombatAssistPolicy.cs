@@ -5,6 +5,8 @@ using global::Dalamud.Game.ClientState.Conditions;
 using global::Dalamud.Game.ClientState.Objects.Types;
 using DeepDungeon.Fsd.Dalamud.Runtime;
 using DeepDungeon.Fsd.Dalamud.Runtime.Navigation;
+using NativeActionManager = FFXIVClientStructs.FFXIV.Client.Game.ActionManager;
+using NativeGameObject = FFXIVClientStructs.FFXIV.Client.Game.Object.GameObject;
 
 namespace DeepDungeon.Fsd.Dalamud.Runtime.Combat;
 
@@ -57,6 +59,7 @@ internal sealed class CombatAssistPolicy
         {
             var selected = Service.GameObjects.SearchById(targetId) as IBattleChara;
             if (selected is { IsDead: false, IsTargetable: true, CurrentHp: > 0 } &&
+                request.Allowed(selected) &&
                 CombatPositionNavigation.CheckAttack(position, selected.Position, request.Range).Allowed)
                 return new(selected, "clearing-target");
             // An obstructed chase target does not own the attack channel.
@@ -96,24 +99,79 @@ internal sealed class CombatAssistPolicy
     private string _lastDiagnosticStatus = string.Empty;
     private ulong _lastDiagnosticTarget;
 
-    public void Tick(RunContext context, bool isBossFloor, bool passageOpen, out string status)
+    public unsafe void Tick(RunContext context, bool isBossFloor, bool passageOpen, bool allowSelection, out string status)
     {
         status = "Select: idle";
         try
         {
             var player = Service.LocalPlayer;
             if (player == null || player.IsDead) return;
+            var frame = context.Encounters.Read();
+            var now = DateTime.UtcNow;
+            var gaze = !isBossFloor ? frame.LocalHazards?.Hints : null;
+            if (gaze is { LockedFacing: { } facing } && gaze.FacingExpire >= now)
+            {
+                // A rotation can turn back toward any selected enemy. Keep
+                // navigation's target intact but release the attack channel.
+                var targetBefore = Service.TargetManager.Target;
+                if (targetBefore is IBattleNpc) Service.TargetManager.Target = null;
+                SelectedId = 0;
+                var before = player.Rotation;
+                var manager = NativeActionManager.Instance();
+                if (manager == null) throw new InvalidOperationException("ActionManager unavailable during gaze.");
+                // Deselecting doesn't cancel a queued attack. A hard cast takes
+                // over facing on dispatch, before the actor's cast bar appears.
+                // Use the native cast and lock, keeping the final second for gaze.
+                bool queued = manager->ActionQueued && manager->QueuedTargetId.Id != player.GameObjectId;
+                bool casting = manager->CastActionId != 0 && manager->CastTimeElapsed < manager->CastTimeTotal &&
+                    manager->CastTargetId.Id != player.GameObjectId;
+                bool pending = manager->AnimationLock > 0 &&
+                    manager->LastUsedActionSequence != manager->LastHandledActionSequence;
+                bool waiting = (queued || casting || pending) && gaze.FacingExpire - now > TimeSpan.FromSeconds(1);
+                if (!waiting && MathF.Abs(MathF.IEEERemainder(before - facing.Rad, MathF.Tau)) > .01f)
+                {
+                    // Replace an action's ongoing auto-face with a world point.
+                    // Setting rotation alone leaves the old turn active next frame.
+                    var (x, z) = MathF.SinCos(facing.Rad);
+                    var point = player.Position + new Vector3(x, 0, z);
+                    manager->AutoFaceTargetPosition(&point);
+                    ((NativeGameObject*)player.Address)->SetRotation(facing.Rad);
+                }
+                status = waiting ? "gaze: waiting for action" : "gaze: face away";
+                if (_lastDiagnosticStatus != status || targetBefore is IBattleNpc || now >= _nextDiagnosticAt)
+                {
+                    _lastDiagnosticStatus = status;
+                    _nextDiagnosticAt = now.AddSeconds(1);
+                    context.RecordDiagnostic?.Invoke("combat-gaze", new {
+                        floor = context.Duty.Floor, gaze.FacingExpire, targetBefore = targetBefore?.GameObjectId,
+                        currentTargetId = Service.TargetManager.Target?.GameObjectId,
+                        before, desired = facing.Rad, after = player.Rotation, waiting,
+                        queuedAction = queued ? manager->QueuedActionId : (uint?)null,
+                        castingAction = casting ? manager->CastActionId : (uint?)null,
+                        usedSequence = manager->LastUsedActionSequence, handledSequence = manager->LastHandledActionSequence
+                    });
+                }
+                return;
+            }
+            if (!allowSelection)
+            {
+                if (context.OrthosPull.Enabled && SelectedId != 0 &&
+                    Service.TargetManager.Target is IBattleChara held && held.GameObjectId == SelectedId &&
+                    context.OrthosPull.IsHeavy(held.NameId) && !Service.Condition[ConditionFlag.InCombat])
+                    Suspend();
+                return;
+            }
             bool inCombat = Service.Condition[ConditionFlag.InCombat];
             float range = GetEngageRange();
             var choice = SelectAttack(new(context, isBossFloor, inCombat, passageOpen, range,
-                context.Encounters.Read().Encounter), player.Position);
+                frame.Encounter), player.Position);
             var target = choice.Target;
             SelectedId = target?.GameObjectId ?? 0;
             Apply(choice);
             if (target == null)
             {
                 if (!inCombat && !passageOpen && Service.TargetManager.Target is IBattleChara previous &&
-                    (!context.IsNewCombatTargetAllowed(previous) || context.IsCombatTargetSuppressed(previous.GameObjectId)))
+                    !context.IsAttackTargetAllowed(previous, inCombat))
                     Service.TargetManager.Target = null;
                 status = $"{choice.Source}: {(choice.HoldFire ? "hold fire" : "no target")}";
             }
@@ -124,7 +182,6 @@ internal sealed class CombatAssistPolicy
                     new(target.Position.X, target.Position.Z)) <= range * range)
                     context.PrepareCombat(target.GameObjectId);
             }
-            var now = DateTime.UtcNow;
             if (now < _nextDiagnosticAt && status == _lastDiagnosticStatus && SelectedId == _lastDiagnosticTarget) return;
             _nextDiagnosticAt = now.AddSeconds(5);
             _lastDiagnosticStatus = status;

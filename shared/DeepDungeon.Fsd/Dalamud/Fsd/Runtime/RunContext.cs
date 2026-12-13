@@ -34,7 +34,6 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime
 		internal RunKnowledge Knowledge { get; } = new();
 		internal readonly CombatAssistPolicy CombatAssist;
         internal ulong? ClearingTargetId { get; set; }
-		internal readonly FsdChestInteraction ChestInteraction;
         internal DeepDungeon.Fsd.Core.FarmingPlan? FarmingPlan;
         internal Action<string, object>? RecordDiagnostic;
         internal long CombatPreparationSequence { get; private set; }
@@ -101,17 +100,24 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime
 				LeaveAfterMinutes = Math.Max(0, configuration.NecromancerAutoLeaveAfterMinutes)
 			};
 			RunOptions = new RunOptionsProvider(defaults);
-			ChestInteraction = new FsdChestInteraction(configuration, RunOptions);
 		}
 
 	public CancellationToken Token => CancellationSource.Token;
 
+    internal OrthosPullPolicy OrthosPull { get; set; }
+
     internal bool IsPullExcluded(IBattleChara target) =>
-        !DeepDungeon.Fsd.Core.MobPullPolicy.CanInitiate(FarmingPlan?.Mode, Duty.DungeonId, Duty.Floor, target.NameId);
+        OrthosPull.Blocks(target.NameId) ||
+        !MobPullPolicy.CanInitiate(FarmingPlan?.Mode, Duty.DungeonId, Duty.Floor, target.NameId);
 
     // Existing hate is an obligation, even for a mob we would not voluntarily pull.
     internal bool IsNewCombatTargetAllowed(IBattleChara target) =>
         !IsPullExcluded(target) || Floor.EnemyChaseHelper.IsAggroedToPlayer(target.GameObjectId);
+
+    // Never start a heavy pull from a chest route or a blocked chase target's sight fallback.
+    internal bool IsAttackTargetAllowed(IBattleChara target, bool inCombat) =>
+        !IsCombatTargetSuppressed(target.GameObjectId) && IsNewCombatTargetAllowed(target) &&
+        (inCombat || !OrthosPull.IsHeavy(target.NameId) || ClearingTargetId == target.GameObjectId);
 
 	public void Cancel()
 	{

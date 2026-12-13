@@ -50,7 +50,8 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 		IReadOnlyList<FloorObjectEvidence> BandedChests,
 		IReadOnlyList<FloorHoardIndicatorEvidence> HoardIndicators,
 		IReadOnlyList<FloorObjectEvidence> SightTrapIndicators,
-		IReadOnlyList<FloorObjectEvidence> PassageActors);
+		IReadOnlyList<FloorObjectEvidence> PassageActors,
+        bool UneiPresent = false);
 
 	internal readonly record struct FloorObjectEvidenceRefreshResult(
 		bool Attempted,
@@ -107,11 +108,15 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 				var hoardIndicators = new List<FloorHoardIndicatorEvidence>();
 				var sightTrapIndicators = new List<FloorObjectEvidence>();
 				var passageActors = new List<FloorObjectEvidence>();
+                bool uneiPresent = false;
 				foreach (var obj in Service.GameObjects)
 				{
 					if (obj == null)
 						continue;
 					scannedObjectCount++;
+                    if (dungeonId == 3 && obj is global::Dalamud.Game.ClientState.Objects.Types.IBattleNpc
+                        { NameId: OrthosDemiclones.UneiNameId, IsDead: false, CurrentHp: > 0 })
+                        uneiPresent = true;
 					var evidence = new FloorObjectEvidence(
 						obj.ObjectIndex,
 						obj.GameObjectId,
@@ -155,6 +160,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 
 				bool changed = Current == null ||
 				               !Current.Available ||
+                               Current.UneiPresent != uneiPresent ||
 				               !ObjectSequenceEqual(Current.BandedChests, banded) ||
 				               !ChestSequenceEqual(Current.Chests, chests) ||
 				               !HoardIndicatorSequenceEqual(Current.HoardIndicators, hoardIndicators) ||
@@ -172,7 +178,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 					banded.ToArray(),
 					hoardIndicators.ToArray(),
 					sightTrapIndicators.ToArray(),
-					passageActors.ToArray());
+					passageActors.ToArray(), uneiPresent);
 				return new FloorObjectEvidenceRefreshResult(true, decision.WasInvalidated, changed, true, Current);
 			}
 			catch (Exception ex)

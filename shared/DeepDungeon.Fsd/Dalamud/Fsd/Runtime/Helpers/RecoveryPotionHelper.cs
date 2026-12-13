@@ -89,7 +89,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Helpers
         private static bool HasDarkEcho(global::Dalamud.Game.ClientState.Statuses.StatusList statuses)
         {
             foreach (var status in statuses)
-                if (status.StatusId == DeepDungeon.Fsd.Core.Pt99TargetPolicy.DarkStatusId) return true;
+                if (status.StatusId == MasterPlayer.MechanicRuntime.Pt99TargetPolicy.DarkStatusId) return true;
             return false;
         }
 	}

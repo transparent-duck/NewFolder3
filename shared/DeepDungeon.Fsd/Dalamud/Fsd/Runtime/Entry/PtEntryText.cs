@@ -55,6 +55,28 @@ internal sealed class PtEntryText
             FloorKeys: new Dictionary<int, string> { [1] = "ENTER_A1", [21] = "ENTER_A2" },
             FloorBackKey: "ENTER_MENU_BACK"),
         new(
+            DungeonId: 3,
+            SheetName: "custom/008/CtsDdd3Entrance_00817",
+            Prefix: "TEXT_CTSDDD3ENTRANCE_00817_",
+            CanonicalKeys: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["START_MENU_ENTER"] = "START_MENU_ENTER",
+                ["START_MENU_RESET"] = "START_MENU_RESET",
+                ["ENTER_MENU_TITLE"] = "ENTER_MENU_TITLE",
+                ["ENTER_MENU_FIXED"] = "ENTER_MENU_FIXED",
+                ["ENTER_MENU_MATCHING"] = "ENTER_MENU_MATCHING",
+                ["ENTER_MENU_BACK"] = "ENTER_MENU_BACK",
+                ["ENTER_FIXED_Q"] = "ENTER_FIXED_Q",
+                ["ENTER_SOLO"] = "ENTER_SOLO",
+                ["SOLO_EXPLAIN"] = "KHATUN_000_010",
+                ["ENTER_WHICH_Q"] = "ENTER_WHICH_Q",
+            },
+            FloorKeys: new Dictionary<int, string>
+            {
+                [1] = "ENTER_A1", [21] = "ENTER_A2"
+            },
+            FloorBackKey: "ENTER_A3"),
+        new(
             DungeonId: 4,
             SheetName: "custom/009/CtsDdd4Entrance_00942",
             Prefix: "TEXT_CTSDDD4ENTRANCE_00942_",

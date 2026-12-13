@@ -1,4 +1,5 @@
 using DeepDungeon.Fsd.Core;
+using DeepDungeon.Fsd.Dalamud.Runtime.Helpers;
 using DeepDungeon.Fsd.Runtime;
 using global::Dalamud.Game.ClientState.Conditions;
 using FFXIVClientStructs.FFXIV.Client.Game.InstanceContent;
@@ -9,6 +10,9 @@ internal sealed partial class FloorExplorationController
 {
     private bool UsesProgressionItemPolicy => _ctx.FarmingPlan?.Mode == FarmingMode.DeepProgression;
     private DateTime _nextProgressionItemCheck;
+    private bool _needsPullProtection;
+    private long _pullStatusSample = -1;
+    private float _steelSeconds;
     private (ProgressionItemSnapshot Snapshot, ProgressionItemDecision Decision, byte Status, byte Ban,
         byte Danger, byte ClearStone, string Outcome)? _lastProgressionItemTrace;
 
@@ -22,6 +26,7 @@ internal sealed partial class FloorExplorationController
             2 => knowledge.WasPomanderUseConfirmed(ProgressionItemPolicy.FrailtySlot) ||
                  knowledge.WasStoneUseConfirmed(1) || knowledge.WasStoneUseConfirmed(2) ||
                  knowledge.WasStoneUseConfirmed(3) || knowledge.WasStoneUseConfirmed(4),
+            3 => knowledge.WasPomanderUseConfirmed(ProgressionItemPolicy.StormsSlot),
             4 => knowledge.WasStoneUseConfirmed(1) || knowledge.WasStoneUseConfirmed(2),
             _ => false
         };
@@ -37,10 +42,25 @@ internal sealed partial class FloorExplorationController
             Service.LocalPlayer is not { IsDead: false })
             return false;
 
+        // Consume only the preceding chase tick's request. Other work (e.g. a coffer)
+        // cannot keep a stale request alive. Both combat channels read this same floor observation.
+        bool waitingForProtection = _needsPullProtection;
+        _needsPullProtection = false;
+        if (DungeonId == 3 && Floor >= 81)
+        {
+            if (_pullStatusSample != ObjectEvidence.RefreshCount)
+            {
+                _pullStatusSample = ObjectEvidence.RefreshCount;
+                _steelSeconds = FloorItemExecutor.LocalStatusRemaining(SteelStatusId);
+            }
+            _ctx.OrthosPull = OrthosPullPolicy.Observe(dd->DeepDungeonStatusId, dd->DeepDungeonBanId,
+                dd->DeepDungeonDangerId, _steelSeconds, ObjectEvidence.Current?.UneiPresent == true);
+        }
         if (AwaitingFloorClearRelease()) return true;
         bool passageOpen = _ctx.Duty.PassageOpen;
         // Flight must settle before a floor transition can retire its confirmation.
-        bool beforeDeparture = passageOpen && !Service.Condition[ConditionFlag.InCombat];
+        bool inCombat = Service.Condition[ConditionFlag.InCombat];
+        bool beforeDeparture = passageOpen && !inCombat;
         if (ItemUse.Pending is { } pending)
             return pending.Purpose == FloorItemUsePurpose.Progression &&
                 (_phase == FloorPhase.FloorSetup ||
@@ -53,7 +73,12 @@ internal sealed partial class FloorExplorationController
 
         int lastFloor = _ctx.FarmingPlan!.MaxFloor;
         var stage = ProgressionItemPolicy.Stage(Floor, lastFloor);
-        var pressure = ProgressionItemPolicy.Pressure(dd->DeepDungeonStatusId, dd->DeepDungeonBanId, dd->DeepDungeonDangerId);
+        var pressure = ProgressionItemPolicy.Pressure(DungeonId, dd->DeepDungeonStatusId, dd->DeepDungeonBanId, dd->DeepDungeonDangerId);
+        bool lateOrthos = DungeonId == 3 && stage != ProgressionItemStage.Earlier;
+        var pull = _ctx.OrthosPull;
+        bool protectionRequested = pull.Restricted && (inCombat
+            ? CombatTargetingHelpers.PickExcludedAggroTarget(_ctx, static npc => OrthosPullPolicy.IsHeavyEnemy(npc.NameId)) != null
+            : !passageOpen && waitingForProtection);
         var next = FloorItemExecutor.NextFloorKind(dd);
         int remainingMobFloors = 0;
         int floorsetEnd = Math.Min(lastFloor, (Floor + 9) / 10 * 10);
@@ -91,7 +116,24 @@ internal sealed partial class FloorExplorationController
                 _ctx.Knowledge.Floor?.WasPomanderUseConfirmed(FloorInitPlanner.FlightPomanderSlotIndex) == true),
             ReadProgressionStock(dd, FloorInitPlanner.StrengthPomanderSlotIndex, HasLocalPlayerStatus(StrengthStatusId)),
             DungeonId == 4 ? ReadProgressionStock(dd, FloorInitPlanner.HastePomanderSlotIndex,
-                HasLocalPlayerStatus(PtHasteStatusId) || _pomanderManager.IsActive(FloorInitPlanner.HastePomanderSlotIndex)) : default);
+                HasLocalPlayerStatus(PtHasteStatusId) || _pomanderManager.IsActive(FloorInitPlanner.HastePomanderSlotIndex)) : default,
+            lateOrthos ? ReadProgressionStock(dd, ProgressionItemPolicy.StormsSlot) : default,
+            lateOrthos ? ReadProgressionStock(dd, FloorInitPlanner.SteelPomanderSlotIndex,
+                _steelSeconds >= OrthosPullPolicy.MinimumSteelSeconds) : default,
+            dd->DeepDungeonBanId == ProgressionItemPolicy.NoNaturalRecoveryBanId)
+        {
+            OrthosPull = pull,
+            ProtectionRequested = protectionRequested
+        };
+        if (lateOrthos && (protectionRequested || !passageOpen &&
+            _ctx.Knowledge.Floor?.WasPomanderUseConfirmed(ProgressionItemPolicy.StormsSlot) != true))
+        {
+            bool survival = OrthosDemiclones.NeedsHealing(dd->DeepDungeonStatusId, dd->DeepDungeonDangerId);
+            snapshot = snapshot with
+            {
+                Demiclone = Items.AvailableDemiclones(dd).ForMobs(snapshot, survival, inCombat)
+            };
+        }
         var decision = ProgressionItemPolicy.Decide(snapshot);
         if (decision.Item == ProgressionItem.None)
         {
@@ -110,17 +152,22 @@ internal sealed partial class FloorExplorationController
             return false;
         }
 
-        bool dispatched = decision.Item == ProgressionItem.FloorClear
-            ? TryUseProgressionFloorClear(dd, clearStone, decision.Reason)
-            : TryUsePomander(decision.Item switch
+        bool dispatched = decision.Item switch
+        {
+            ProgressionItem.FloorClear => TryUseProgressionFloorClear(dd, clearStone, decision.Reason),
+            ProgressionItem.Demiclone => TryDispatchFloorStone(snapshot.Demiclone, dd, decision.Reason, FloorItemUsePurpose.Progression),
+            _ => TryUsePomander(decision.Item switch
             {
                 ProgressionItem.Serenity => FloorInitPlanner.SerenityPomanderSlotIndex,
                 ProgressionItem.Frailty => ProgressionItemPolicy.FrailtySlot,
+                ProgressionItem.Storms => ProgressionItemPolicy.StormsSlot,
+                ProgressionItem.Steel => FloorInitPlanner.SteelPomanderSlotIndex,
                 ProgressionItem.Flight => FloorInitPlanner.FlightPomanderSlotIndex,
                 ProgressionItem.Strength => FloorInitPlanner.StrengthPomanderSlotIndex,
                 ProgressionItem.Haste => FloorInitPlanner.HastePomanderSlotIndex,
                 _ => throw new InvalidOperationException($"Unknown progression item {decision.Item}.")
-            }, dd, decision.Reason, FloorItemUsePurpose.Progression);
+            }, dd, decision.Reason, FloorItemUsePurpose.Progression)
+        };
         RecordProgressionItemDecision(dd, snapshot, decision, clearStone, dispatched ? "dispatched" : "rejected");
         return dispatched && (_phase == FloorPhase.FloorSetup ||
             decision.Item == ProgressionItem.FloorClear || beforeDeparture && decision.Item == ProgressionItem.Flight);
@@ -160,8 +207,15 @@ internal sealed partial class FloorExplorationController
             snapshot.CurrentFloorItemUsed,
             snapshot.NextFloorIsMob,
             snapshot.NextFloorIsResult,
-            stocks = new { snapshot.FloorClear, snapshot.Serenity, snapshot.Frailty, snapshot.Flight, snapshot.Strength, snapshot.Haste },
+            stocks = new { snapshot.FloorClear, snapshot.Serenity, snapshot.Frailty, snapshot.Flight, snapshot.Strength,
+                snapshot.Haste, snapshot.Storms, snapshot.Steel },
             clearStone,
+            snapshot.Demiclone,
+            snapshot.ProtectionRequested,
+            pullRestricted = _ctx.OrthosPull.Restricted,
+            potionsBanned = _ctx.OrthosPull.PotionsBanned,
+            steelSeconds = _steelSeconds,
+            uneiPresent = ObjectEvidence.Current?.UneiPresent == true,
             item = decision.Item.ToString(),
             reason = decision.Reason,
             outcome

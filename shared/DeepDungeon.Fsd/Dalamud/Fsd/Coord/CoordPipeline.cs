@@ -1,3 +1,4 @@
+using MasterPlayer.MechanicRuntime;
 using System;
 using System.Collections.Generic;
 using System.Numerics;
@@ -30,6 +31,7 @@ internal sealed class CoordPipeline
     // telemetry: an op that never wins must not fail itself, but a
     // starved head must stay visible in coord-tick.
     private DateTime _lastTickUtc = DateTime.MinValue;
+    private NavigationReceipt _lastReceipt;
     private float _lastDt;
     private FloorOperation? _lastWinner;
     private readonly HashSet<FloorOperation> _lastMasked = new(4);
@@ -116,7 +118,8 @@ internal sealed class CoordPipeline
         _lastTickUtc = now;
         OpAuthority AuthorityFor(FloorOperation? op) => new(
             op != null && _lastWinner == op,
-            op != null && _lastWinner == op ? _lastDt : 0f,
+            op != null && _lastWinner == op && _lastReceipt.OwnsMovement &&
+                _lastReceipt.Status is NavigationStatus.Moving or NavigationStatus.Arrived ? _lastDt : 0f,
             op != null && _lastMasked.Contains(op) ? _lastDt : 0f);
 
         _claims.Clear();
@@ -149,7 +152,7 @@ internal sealed class CoordPipeline
         var winner = _arbiter.Resolve(_claims);
         var navigation = ExecuteFloorMovement(native, winner?.Claim.Verb, planForHazards && !playerDead, playerPos);
         var outcome = navigation.Outcome;
-        if (outcome == NavOutcome.Arrived && winner?.Claim.Verb is ChestTargetVerb)
+        if (native.Receipt.Status == NavigationStatus.Arrived && winner?.Claim.Verb is ChestTargetVerb)
             winner.OnNavArrived();
         if (outcome is NavOutcome.Unreachable or NavOutcome.Failed)
         {
@@ -178,6 +181,7 @@ internal sealed class CoordPipeline
 
         // Authority accounting for the NEXT tick: who held, who was masked.
         _lastWinner = winner;
+        _lastReceipt = native.Receipt;
         _lastDt = dt;
         _lastMasked.Clear();
         foreach (var (op, claim) in _claims)
@@ -198,6 +202,7 @@ internal sealed class CoordPipeline
                   $"d={Vector3.Distance(facts.PlayerPosition, h.Position):0.0}"
                 : null,
             navFailure = native.LastNavFailure,
+            native.Receipt.HazardIntervening,
             mechanicEngaged = planForHazards,
             maskedSec = _objectiveMaskedSec,
             room = facts.RoomIndex,
@@ -213,7 +218,7 @@ internal sealed class CoordPipeline
     internal NavResult ExecuteFloorMovement(INativeBoundary native, IClaimVerb? verb,
         bool planForHazards, Vector3 playerPos)
     {
-        if (planForHazards && verb is null or HoldVerb)
+        if (verb is HoldVerb || planForHazards && verb == null)
         {
             _idleAnchor ??= playerPos;
             return new(native.Navigate(_idleAnchor.Value, NavigationRange.MovementTolerance));
@@ -251,7 +256,8 @@ internal sealed class CoordPipeline
         op?.Observe(snapshot);
         var authority = new OpAuthority(
             op != null && _lastWinner == op,
-            op != null && _lastWinner == op ? _lastDt : 0f,
+            op != null && _lastWinner == op && _lastReceipt.OwnsMovement &&
+                _lastReceipt.Status is NavigationStatus.Moving or NavigationStatus.Arrived ? _lastDt : 0f,
             op != null && _lastMasked.Contains(op) ? _lastDt : 0f);
         var status = op?.Tick(facts, native, now, authority) ?? OpStatus.Running;
         if (_encounter.Observe(status))
@@ -274,6 +280,7 @@ internal sealed class CoordPipeline
             winner?.OnNavFailed(now);
         // Held interval recorded AFTER dispatch, matching ordinary Tick's
         // previous-winner authority convention.
+        _lastReceipt = native.Receipt;
         _lastDt = dt;
     }
 

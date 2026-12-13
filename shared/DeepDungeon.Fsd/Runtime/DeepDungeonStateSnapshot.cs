@@ -1,13 +1,5 @@
 namespace DeepDungeon.Fsd.Runtime;
 
-public enum DeepDungeonFloorKind
-{
-    Unknown,
-    Mob,
-    Boss,
-    Result
-}
-
 public readonly record struct DeepDungeonStateSnapshot(
     bool IsValid,
     bool IsInDeepDungeonTerritory,

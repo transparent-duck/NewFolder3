@@ -1,4 +1,4 @@
-using DeepDungeon.Fsd.Dalamud.Encounter;
+using Gameplay.Dalamud.Encounter;
 using DeepDungeon.Fsd.Dalamud.Movement;
 using MasterPlayer.MechanicRuntime;
 using global::Dalamud.Plugin;
@@ -12,6 +12,15 @@ namespace DeepDungeon.Fsd.Dalamud;
 
 public sealed partial class FsdApplication : IFsdApplication
 {
+    public static unsafe ulong ReadScopeVersion()
+    {
+        if (DeepDungeon.Fsd.Dalamud.GameState.DutyState.IsClientTransitioning || Service.LocalPlayer == null)
+            return default;
+        var framework = FFXIVClientStructs.FFXIV.Client.Game.Event.EventFramework.Instance();
+        var dungeon = framework == null ? null : framework->GetInstanceContentDeepDungeon();
+        return dungeon == null ? 0 : ((ulong)dungeon->DeepDungeonId << 8) | dungeon->Floor;
+    }
+
     private readonly IEncounterSource _encounters;
     private EncounterMechanicHost? _ownedEncounter;
     private readonly SpinningMob _spin = new();
@@ -61,8 +70,6 @@ public sealed partial class FsdApplication : IFsdApplication
             _settings = settingsStore.Load()
                 ?? throw new InvalidOperationException("The FSD settings store returned null.");
             _settings.AttachStore(settingsStore);
-            _settings.Rotation ??= new();
-            _settings.Rotation.NormalizeProvider();
             FsdSettingsValidator.ValidateOrThrow(_settings);
             lease = new FsdExecutionLease($"{hostIdentity}/{hostVersion}");
             _lease = lease;
@@ -85,7 +92,7 @@ public sealed partial class FsdApplication : IFsdApplication
             _module = module;
             _module.Initialize();
             Service.Log.Info($"[FSD] Host {hostIdentity}/{hostVersion}; engine {FsdEngineIdentity.InformationalVersion}.");
-            Service.Log.Info($"[FSD] builds engineMvid={typeof(FsdApplication).Assembly.ManifestModule.ModuleVersionId}; coreMvid={typeof(DeepDungeon.Fsd.Core.FarmingSessionPolicy).Assembly.ManifestModule.ModuleVersionId}; runtimeMvid={typeof(DeepDungeon.Fsd.Runtime.FsdRotationController).Assembly.ManifestModule.ModuleVersionId}; mechanicMvid={typeof(MasterPlayer.MechanicRuntime.EncounterHintPlanner).Assembly.ManifestModule.ModuleVersionId}");
+            Service.Log.Info($"[FSD] builds engineMvid={typeof(FsdApplication).Assembly.ManifestModule.ModuleVersionId}; coreMvid={typeof(DeepDungeon.Fsd.Core.FarmingSessionPolicy).Assembly.ManifestModule.ModuleVersionId}; runtimeMvid={typeof(FsdSettings).Assembly.ManifestModule.ModuleVersionId}; gameplayMvid={typeof(EncounterMechanicHost).Assembly.ManifestModule.ModuleVersionId}; mechanicMvid={typeof(MasterPlayer.MechanicRuntime.EncounterHintPlanner).Assembly.ManifestModule.ModuleVersionId}");
         }
         catch (Exception startupError)
         {
@@ -114,7 +121,7 @@ public sealed partial class FsdApplication : IFsdApplication
         Func<string?>? fsdStartDenialNoticeProvider = null,
         Action<DeepDungeonStateSnapshot>? stateObserver = null)
     {
-        var host = new EncounterMechanicHost(pluginInterface);
+        var host = new EncounterMechanicHost(pluginInterface, ReadScopeVersion);
         try
         {
             var app = new FsdApplication(pluginInterface, settingsStore, hostIdentity, hostVersion,
@@ -127,6 +134,8 @@ public sealed partial class FsdApplication : IFsdApplication
     }
 
     public FsdSettings Settings => _settings;
+    public bool IsDebugNavigationActive => Coord.NavDebug.GotoActive;
+    public void StopDebugNavigation() => Coord.NavDebug.StopGoto("stopped");
     public bool IsRunActive => _module.IsRunActive;
     public string? ActiveDetailedMapReleaseId =>
         _module.ActiveDetailedMapReleaseId;
@@ -154,12 +163,13 @@ public sealed partial class FsdApplication : IFsdApplication
             FsdSettingsValidator.ValidateOrThrow(_settings);
             if (_ownedEncounter is { } owned)
             {
-                if (IsRunActive) owned.Update(framework);
+                if (IsRunActive) owned.Update(framework, true, false);
                 else if (owned.IsAvailable || owned.LastError != null) owned.Reset();
             }
             _spin.Update();
             _module.Update(framework);
             _losDebug?.Update();
+            _losMap?.Update();
         }
         catch
         {
@@ -194,13 +204,26 @@ public sealed partial class FsdApplication : IFsdApplication
         try { _module?.DrawSitePoolOverlay(); }
         catch (Exception ex) { Service.Log.Error($"[FSD] site-pool overlay: {ex}"); }
         _losDebug?.Draw();
-        _ownedEncounter?.DrawOverlay();
+        _losMap?.Draw();
+        // Standalone automation does not draw encounter overlays.
     }
 
     public void DrawDeepDungeonFormalPanel() { ThrowIfDisposed(); _module.DrawDeepDungeonFormalPanel(); }
     public void DrawGeneralAssistantSettings() { ThrowIfDisposed(); _module.DrawGeneralAssistantSettings(); }
     public void DrawCompanionSettings() { ThrowIfDisposed(); _module.DrawCompanionSettings(); }
-    public void DrawDeepDungeonDebugPanel() { ThrowIfDisposed(); _module.DrawDeepDungeonDebugPanel(); }
+    public void DrawDeepDungeonDebugPanel()
+    {
+        ThrowIfDisposed();
+        bool showLosMap = _losMap != null;
+        _module.DrawDeepDungeonDebugPanel(ref showLosMap);
+        SetLosMapEnabled(showLosMap);
+    }
+
+    private void SetLosMapEnabled(bool enabled)
+    {
+        if (enabled) _losMap ??= new LosMapOverlay();
+        else _losMap = null;
+    }
     public object GetMobPilotSnapshot() { ThrowIfDisposed(); return _module.GetMobPilotSnapshot(); }
     public object GetPilgrimsTraverseFsdPreflight(int startFloor) { ThrowIfDisposed(); return _module.GetPilgrimsTraverseFsdPreflight(startFloor); }
     public object StartPilgrimsTraverseFsd(int startFloor, int targetLoops, bool infinite, string? confirmation, string? leaveModeOverride = null) { ThrowIfDisposed(); return _module.StartPilgrimsTraverseFsd(startFloor, targetLoops, infinite, confirmation, leaveModeOverride); }
@@ -221,6 +244,7 @@ public sealed partial class FsdApplication : IFsdApplication
     {
         if (!_lifecycle.TryDispose())
             return;
+        StopDebugNavigation();
         CombatPositionNavigation.ClearYOffsetProvider(_playerYOffsetProvider);
         try { _module.Dispose(); }
         finally

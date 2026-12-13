@@ -9,15 +9,18 @@ public static class ExpansionInterop
     private static readonly ExpansionResolver Resolver = new();
 
     /// <summary>
-    ///     注册本程序集声明的全部原生地址并完成解析。
+    ///     注册本程序集声明的全部原生地址并完成解析，未能解析的地址仅记录错误，不中断初始化。
     /// </summary>
     /// <param name="moduleCopyPointer">用于签名扫描的模块副本基址。</param>
-    /// <exception cref="InvalidOperationException">存在未能解析的原生地址。</exception>
-    public static void Initialize
+    /// <param name="logError">由调用方提供的错误日志输出方法，接收包含未解析地址名称的完整错误消息。</param>
+    public static void Init
     (
-        nint moduleCopyPointer
+        nint             moduleCopyPointer,
+        out List<string> unresolvedAddresses
     )
     {
+        unresolvedAddresses = [];
+
         lock (SyncRoot)
         {
             Addresses.Register(Resolver);
@@ -29,14 +32,14 @@ public static class ExpansionInterop
                                      .ToArray();
 
             if (unresolved.Length != 0)
-                throw new InvalidOperationException($"Unresolved native addresses: {string.Join(", ", unresolved)}");
+                unresolvedAddresses = [.. unresolved];
         }
     }
 
     /// <summary>
     ///     清除本程序集声明的原生地址的解析结果并注销登记。
     /// </summary>
-    public static void Uninitialize()
+    public static void Uninit()
     {
         lock (SyncRoot)
         {

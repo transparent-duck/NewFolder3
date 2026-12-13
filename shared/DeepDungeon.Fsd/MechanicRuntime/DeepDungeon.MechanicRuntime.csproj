@@ -1,8 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0-windows</TargetFramework>
+    <FsdDeepDungeonOnly>true</FsdDeepDungeonOnly>
     <AssemblyName>DeepDungeon.MechanicRuntime</AssemblyName>
     <RootNamespace>MasterPlayer.MechanicRuntime</RootNamespace>
+    <DefineConstants Condition="'$(FsdDeepDungeonOnly)' == 'true'">$(DefineConstants);FSD_DEEP_DUNGEON_ONLY</DefineConstants>
     <Nullable>enable</Nullable>
     <LangVersion>preview</LangVersion>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
@@ -15,10 +17,10 @@
     <DalamudLibPath Condition="$(DALAMUD_HOME) != ''">$(DALAMUD_HOME)/</DalamudLibPath>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="..\Core\DeepDungeon.Fsd.Core.csproj" />
     <InternalsVisibleTo Include="ArrReplay" />
     <Compile Include="Geometry\**\*.cs" />
-    <Compile Include="Hosting\**\*.cs" />
+    <Compile Include="Navigation\**\*.cs;Encounters\**\*.cs;Content\DeepDungeon\**\*.cs" />
+    <Compile Include="Content\Duties\**\*.cs;Content\HighEnd\**\*.cs" Condition="'$(FsdDeepDungeonOnly)' != 'true'" />
     <Using Include="System" />
     <Using Include="System.Collections" />
     <Using Include="System.Collections.Concurrent" />

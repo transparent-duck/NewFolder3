@@ -25,6 +25,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="FsdInteractionChecks" />
+    <ProjectReference Include="..\Gameplay\Gameplay.Dalamud.csproj" />
     <ProjectReference Include="..\Core\DeepDungeon.Fsd.Core.csproj" />
     <ProjectReference Include="..\Runtime\DeepDungeon.Fsd.Runtime.csproj" />
     <ProjectReference Include="..\Native\FFXIVClientStructs.Expansion\FFXIVClientStructs.Expansion.csproj" />

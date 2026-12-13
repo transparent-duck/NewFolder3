@@ -1,3 +1,4 @@
+using Gameplay.Dalamud.World;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -40,12 +41,13 @@ internal sealed partial class TerminalRoomController
     private ulong _resultAltarInteractedId;
     private long _resultAltarCompletionBefore;
     private ulong _resultExitBefore;
-    private bool _resultAltarComplete;
+    private bool _resultFinished;
 
     // Each observed altar uses its own completion evidence; earlier boss events cannot skip it.
     // The explicit diagnostic boundary still retains the room before interaction.
     public unsafe void UpdateResultRoom()
     {
+        if (_resultFinished) return;
         var context = _ctx;
         var player = Service.LocalPlayer;
         if (player == null) return;
@@ -83,9 +85,9 @@ internal sealed partial class TerminalRoomController
         }
         if (Service.Condition[ConditionFlag.InCombat] || player.IsCasting) return;
 
-        if (Potd200RewardPolicy.IsTerminal(context.Duty.DungeonId, context.Duty.Floor))
+        if (TerminalRewardRoom.Find(context.Duty.DungeonId, context.Duty.Floor) is { } rewardRoom)
         {
-            UpdatePotd200(now);
+            UpdateTerminalRewards(rewardRoom, now);
             return;
         }
 
@@ -164,7 +166,7 @@ internal sealed partial class TerminalRoomController
     {
         var context = _ctx;
         var player = Service.LocalPlayer;
-        if (player == null || _resultAltarComplete) return;
+        if (player == null) return;
         var altar = Service.GameObjects.FirstOrDefault(obj => obj.ObjectKind == ObjectKind.EventObj &&
             obj.BaseId == profile.BaseId);
         var exit = Service.GameObjects.FirstOrDefault(obj => obj.ObjectKind == ObjectKind.EventObj &&
@@ -173,17 +175,14 @@ internal sealed partial class TerminalRoomController
             altar.IsTargetable, _resultAltarCompletionBefore, context.DutyCompletionSequence,
             _resultExitBefore, exit?.GameObjectId ?? 0, context.DutyFailureObserved))
         {
-            _resultAltarComplete = true;
-            bool stayInDuty = context.Duty.DungeonId == DungeonCatalog.HeavenOnHigh.DutyDungeonId ||
-                context.FarmingPlan?.HoldAfterClear == true;
-            FinishResult(stayInDuty);
+            FinishResult();
             RecordReplayEvent("result-altar-completed", new
             {
                 altar.GameObjectId, altar.BaseId, before = _resultAltarCompletionBefore,
                 after = context.DutyCompletionSequence, evidence = profile.Evidence.ToString(),
                 exitBefore = _resultExitBefore, exitNow = exit?.GameObjectId
             });
-            Service.Log.Info($"[ResultRoom] Dungeon {context.Duty.DungeonId} altar {altar.BaseId} confirmed by {profile.Evidence}; stayInDuty={stayInDuty}.");
+            Service.Log.Info($"[ResultRoom] Dungeon {context.Duty.DungeonId} altar {altar.BaseId} confirmed by {profile.Evidence}; stayInDuty={context.TerminalStayRequested}.");
             return;
         }
         if ((now - _resultStarted).TotalSeconds > 60)
@@ -231,8 +230,11 @@ internal sealed partial class TerminalRoomController
         Service.Log.Info($"[ResultRoom] Dungeon {context.Duty.DungeonId} altar interaction: id={altar.GameObjectId}, dispatched={dispatched}, reason={failure}; awaiting {profile.Evidence}.");
     }
 
-    private void FinishResult(bool stayInDuty)
+    private void FinishResult()
     {
+        _resultFinished = true;
+        bool stayInDuty = _ctx.Duty.DungeonId == DungeonCatalog.PalaceOfTheDead.DutyDungeonId ||
+            _ctx.Duty.DungeonId == DungeonCatalog.HeavenOnHigh.DutyDungeonId || _ctx.FarmingPlan?.HoldAfterClear == true;
         _navHelper.Cancel();
         _ctx.Navigator.CancelAll();
         _ctx.TerminalRewardsRequired = false;
@@ -240,7 +242,7 @@ internal sealed partial class TerminalRoomController
         _ctx.TerminalStayRequested = stayInDuty;
         _ctx.StatusLine = Status = stayInDuty
             ? $"{_ctx.Duty.Floor} 層獎勵已領取，FSD 結束。"
-            : "100層祭壇互動完成；正常退本。";
+            : "100層獎勵已確認，正常退本。";
     }
 
     private void StopResultReview(string message, DateTime now)

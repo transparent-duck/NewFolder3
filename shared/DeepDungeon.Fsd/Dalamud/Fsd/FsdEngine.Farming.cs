@@ -12,7 +12,8 @@ internal partial class FsdEngine
     private static readonly string[] FarmingModeLabels =
         ["挖寶藏", "強化／陶片", "寶藏發現成就", "死靈術士"];
     private static readonly string[] HoardFloorsetLabels = ["21–30 層", "31–40 層"];
-    private static readonly string[] FarmingDungeonLabels = ["朝聖交錯路", "死者宮殿", "天之御柱"];
+    private static readonly string[] OrthosStartLabels = ["第 1 層", "第 21 層"];
+    private static readonly string[] FarmingDungeonLabels = ["朝聖交錯路", "死者宮殿", "天之御柱", "正統優雷卡 beta"];
 
     private bool IsFixedFloorsetHoard => _configuration.Farming.DungeonId == 4 &&
         _fsfScenarioIndex is 0 or 1 &&
@@ -31,6 +32,7 @@ internal partial class FsdEngine
         {
             1 => 1,
             2 => 2,
+            3 => 3,
             _ => 0
         };
         ImGui.BeginDisabled(running);
@@ -41,6 +43,7 @@ internal partial class FsdEngine
             {
                 1 => 1u,
                 2 => 2u,
+                3 => 3u,
                 _ => 4u
             };
             if (settings.DungeonId != 4)
@@ -75,6 +78,15 @@ internal partial class FsdEngine
             {
                 _fsfScenarioIndex = floor;
                 _configuration.NecromancerFsdScenarioIndex = floor;
+                _configuration.Save();
+            }
+        }
+        else if (settings.DungeonId == 3)
+        {
+            int start = settings.OrthosStartFloor == 21 ? 1 : 0;
+            if (ImGui.Combo("新存檔起始層##eoStart", ref start, OrthosStartLabels, OrthosStartLabels.Length))
+            {
+                settings.OrthosStartFloor = start == 0 ? 1 : 21;
                 _configuration.Save();
             }
         }
@@ -215,7 +227,7 @@ internal partial class FsdEngine
             return new(true, Scenario: StandalonePt99Scenario.Title);
         }
         var settings = _configuration.Farming;
-        uint dungeonId = settings.DungeonId is 1 or 2 ? settings.DungeonId : 4u;
+        uint dungeonId = settings.DungeonId is 1 or 2 or 3 ? settings.DungeonId : 4u;
         bool pt = dungeonId == 4;
         if (request.Scenario == FsdStartScenario.ControlledSurvey)
             return new FsdControlResult(false, "妖宮受控採集已移除。");
@@ -223,6 +235,7 @@ internal partial class FsdEngine
         var p = settings.GetPreferences(_configuration, effectiveMode);
         bool prepared = effectiveMode is FarmingMode.Aetherpool or FarmingMode.HoardDiscovery;
         int startFloor = effectiveMode == FarmingMode.DeepProgression ? 1 : _fsfScenarioIndex == 0 ? 21 : 31;
+        if (dungeonId == 3) startFloor = settings.OrthosStartFloor;
         var farming = new FsdFarmingRequest(effectiveMode, prepared ? SaveUse.Prepared : SaveUse.Create,
             startFloor, p.Cycles, p.Infinite,
             new FarmingTargets(p.BandedEnabled == true, p.OpenGold, p.OpenSilver, p.OpenBronze),
@@ -265,7 +278,7 @@ internal partial class FsdEngine
         bool validDiagnosticStart = dungeonId switch
         {
             1 => diagnosticStartFloor is 1 or 51,
-            2 => diagnosticStartFloor is 1 or 21,
+            2 or 3 => diagnosticStartFloor is 1 or 21,
             _ => diagnosticStartFloor is 1 or 21 or 31 or 51 or 71
         };
         if (!hoardReview && diagnosticStartFloor is { } checkpoint && (mode != FarmingMode.DeepProgression ||

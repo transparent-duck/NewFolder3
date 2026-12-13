@@ -1,3 +1,4 @@
+using Gameplay.Dalamud.World;
 using global::Dalamud.Interface.Utility;
 using global::Dalamud.Interface.Textures;
 using global::Dalamud.Interface.Textures.TextureWraps;
@@ -29,7 +30,7 @@ namespace DeepDungeon.Fsd.Dalamud
 {
     internal partial class FsdEngine
     {
-        public unsafe void DrawDeepDungeonDebugPanel()
+        public unsafe void DrawDeepDungeonDebugPanel(ref bool showLosMap)
         {
             _showBgCollisionOverlay = false;
             try
@@ -41,6 +42,10 @@ namespace DeepDungeon.Fsd.Dalamud
                 }
 
                 ImGui.Indent();
+
+                ImGui.Checkbox("顯示目標周圍視線圖", ref showLosMap);
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip("選取目標後顯示周圍 25 公尺的視線。紅色實心表示受阻，綠色空心表示通過。");
 
                 DrawPilgrimsDebugStarts();
 
@@ -396,7 +401,7 @@ namespace DeepDungeon.Fsd.Dalamud
 
                 if (_checkpoint is { } checkpoint)
                 {
-                    var dungeonName = checkpoint.Plan.DungeonId switch { 1 => "死者宮殿", 2 => "天之御柱", _ => "朝聖交錯路" };
+                    var dungeonName = checkpoint.Plan.DungeonId switch { 1 => "死者宮殿", 2 => "天之御柱", 3 => "正統優雷卡", _ => "朝聖交錯路" };
                     ImGui.TextWrapped($"死靈術士暫停紀錄 · {dungeonName} · 存檔 {checkpoint.Slot.Index + 1} · 第 {checkpoint.Slot.StartFloor} 層");
                 }
                 else if (_ddHost?.ActiveFarming?.Session.PersistPause != null)
@@ -893,7 +898,7 @@ namespace DeepDungeon.Fsd.Dalamud
 						{
 							if (PassageLocator.TryResolveRequestedRoom(deepDungeon, i, out var passageDest, out bool usedActor))
 							{
-								if (DeepDungeon.Fsd.Dalamud.moveHelper.VNav.SimpleMove.PathfindAndMoveTo(passageDest, false))
+								if (Gameplay.Dalamud.World.VNav.SimpleMove.PathfindAndMoveTo(passageDest, false))
 								{
 									if (usedActor)
 									{
@@ -1122,7 +1127,7 @@ namespace DeepDungeon.Fsd.Dalamud
 
 		private unsafe bool TryNavigateWithRoomFallback(InstanceContentDeepDungeon* dd, int playerRoom, int targetRoom, Vector3 finalDest)
 		{
-			if (DeepDungeon.Fsd.Dalamud.moveHelper.VNav.SimpleMove.PathfindAndMoveTo(finalDest, false))
+			if (Gameplay.Dalamud.World.VNav.SimpleMove.PathfindAndMoveTo(finalDest, false))
 				return true;
 
 			if (dd == null || playerRoom < 0 || targetRoom < 0)
@@ -1137,7 +1142,7 @@ namespace DeepDungeon.Fsd.Dalamud
 
 			while (navigator.IsActive && navigator.TryHandleFailure(dd, playerRoom, out var stagedDest))
 			{
-				if (DeepDungeon.Fsd.Dalamud.moveHelper.VNav.SimpleMove.PathfindAndMoveTo(stagedDest, false))
+				if (Gameplay.Dalamud.World.VNav.SimpleMove.PathfindAndMoveTo(stagedDest, false))
 				{
 					Service.Log.Info($"[Necromancer] Click navigation fallback via {navigator.StageLabel}");
 					return true;
@@ -1622,7 +1627,7 @@ namespace DeepDungeon.Fsd.Dalamud
 			if (!usedActor)
 				return;
 
-			if (DeepDungeon.Fsd.Dalamud.moveHelper.VNav.SimpleMove.PathfindAndMoveTo(dest, false))
+			if (Gameplay.Dalamud.World.VNav.SimpleMove.PathfindAndMoveTo(dest, false))
 			{
 				Service.Log.Info("[Necromancer] Passage已顯示，已更新導航至出口。");
 				ClearPendingPassageFollowup();

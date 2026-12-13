@@ -43,6 +43,16 @@ internal sealed class FloorItemExecutor : IDisposable
     }
     public bool CanAttemptPomanderUse() => CanAttemptPomanderUse(this);
 
+    internal static float LocalStatusRemaining(uint statusId, bool zeroMeansPermanent = false)
+    {
+        var player = Service.LocalPlayer;
+        if (player != null)
+            foreach (var status in player.StatusList)
+                if (status.StatusId == statusId)
+                    return zeroMeansPermanent && status.RemainingTime == 0 ? float.PositiveInfinity : Math.Abs(status.RemainingTime);
+        return 0;
+    }
+
     public static bool CanAttemptPomanderUse(FloorItemExecutor? executor)
     {
         if (executor?.Session.Pending != null ||
@@ -80,6 +90,19 @@ internal sealed class FloorItemExecutor : IDisposable
         return IsStoneBlockedForFloor(stoneId)
             ? 0
             : _pomanderManager.GetStoneCount(stoneId);
+    }
+
+    internal unsafe OrthosDemiclones AvailableDemiclones(InstanceContentDeepDungeon* dd)
+    {
+        if (dd->DeepDungeonId != 3 || _ctx.FarmingPlan?.Mode != FarmingMode.DeepProgression ||
+            !DeepDungeonFloorItemUsePolicy.CanUseStones(3, dd->DeepDungeonBanId) ||
+            _ctx.Knowledge.Floor is not { } floor || floor.WasStoneUseConfirmed(OrthosDemiclones.Healer) ||
+            floor.WasStoneUseConfirmed(OrthosDemiclones.Caster) || floor.WasStoneUseConfirmed(OrthosDemiclones.Knight))
+            return default;
+        var stock = OrthosDemiclones.Read(dd->Magicite);
+        return new(stock.Unei > 0 && !IsStoneBlockedForFloor(OrthosDemiclones.Healer) ? stock.Unei : 0,
+            stock.Doga > 0 && !IsStoneBlockedForFloor(OrthosDemiclones.Caster) ? stock.Doga : 0,
+            stock.OnionKnight > 0 && !IsStoneBlockedForFloor(OrthosDemiclones.Knight) ? stock.OnionKnight : 0);
     }
 
     internal static unsafe bool CanUsePomanderOnFloor(uint slot, InstanceContentDeepDungeon* dd) =>

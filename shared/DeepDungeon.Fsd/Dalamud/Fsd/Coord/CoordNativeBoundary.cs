@@ -23,7 +23,7 @@ internal sealed class RealNativeBoundary : INativeBoundary
 {
     private readonly Func<NavigationSurface> _surface;
     private readonly Func<Vector3> _playerPos;
-    private readonly Func<FsdChestInteraction?> _chest;
+    private readonly FsdChestInteraction _chest;
     private readonly Func<SiteSearchBoundary?> _search;
     private readonly Func<Vector3, bool, EnemyChaseTarget?> _chase;
     private readonly Func<ChestEntry, ChestOvercapProgress> _chestOvercap;
@@ -33,7 +33,7 @@ internal sealed class RealNativeBoundary : INativeBoundary
     public RealNativeBoundary(
         Func<NavigationSurface> surface,
         Func<Vector3> playerPos,
-        Func<FsdChestInteraction?> chest,
+        FsdChestInteraction chest,
         Func<SiteSearchBoundary?> search,
         Func<Vector3, bool, EnemyChaseTarget?> chase,
         Func<AttackTargetVerb, NavOutcome> attack,
@@ -56,6 +56,7 @@ internal sealed class RealNativeBoundary : INativeBoundary
     public EnemyChaseTarget? ChaseTarget(Vector3 playerPos, bool allowNewTargets) =>
         _chase(playerPos, allowNewTargets);
 
+    public NavigationReceipt Receipt => _surface().Receipt;
     public SiteSearchBoundary? Search => _search();
 
     // Claim-dispatch channel: shared verbs interpreted here; anything else
@@ -71,9 +72,20 @@ internal sealed class RealNativeBoundary : INativeBoundary
         _ => new(NavOutcome.Failed)
     };
 
+    private NavigationState NavigateToChest(NavigationSurface surface, ChestTargetVerb chest, Vector3 player,
+        out NavigationRegionExhaustion? exhaustion)
+    {
+        var result = surface.StayInRegion(_chest.Region, chest.TargetId, chest.Position, player,
+            chest.Range.Radius, chest.Range.Radius, yOffset: 0f);
+        exhaustion = _chest.Region.Exhaustion is { } exhausted &&
+            exhausted.AppliesTo(surface.DutyTerrain, player, chest.Position, offset: 0f)
+            ? exhausted : null;
+        return result;
+    }
+
     private NavResult NavigateChest(ChestTargetVerb chest)
     {
-        var state = _surface().NavigateToChest(chest, _playerPos(), out var exhausted);
+        var state = NavigateToChest(_surface(), chest, _playerPos(), out var exhausted);
         return exhausted != null ? new(NavOutcome.Unreachable, exhausted) : new(ToOutcome(state));
     }
 
@@ -105,8 +117,8 @@ internal sealed class RealNativeBoundary : INativeBoundary
 
     public string? LastNavFailure => _surface().Failure;
 
-    public NavigationRange ChestRange => _chest()!.Range;
+    public NavigationRange ChestRange => _chest.Range;
     public bool DispatchChest(FloorObjectEvidence target, FloorChestKind? kind, DateTime now, ref DateTime lastDispatch) =>
-        _chest()!.TryDispatch(target, kind, now, ref lastDispatch);
+        _chest.TryDispatch(target, kind, now, ref lastDispatch);
     public ChestOvercapProgress ResolveChestOvercap(ChestEntry entry) => _chestOvercap(entry);
 }

@@ -2,7 +2,7 @@ using System;
 using System.Numerics;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.ClientState.Objects.Types;
-using DeepDungeon.Fsd.Dalamud.Utilities;
+using Gameplay.Dalamud.Movement;
 using MasterPlayer.MechanicRuntime;
 
 namespace DeepDungeon.Fsd.Dalamud.Movement

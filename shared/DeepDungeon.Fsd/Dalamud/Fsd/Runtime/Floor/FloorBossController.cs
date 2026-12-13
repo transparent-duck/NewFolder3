@@ -3,7 +3,7 @@ using System.Numerics;
 using DeepDungeon.Fsd.Core;
 using DeepDungeon.Fsd.Dalamud.Runtime.Helpers;
 using DeepDungeon.Fsd.Dalamud.Runtime.Navigation;
-using DeepDungeon.Fsd.Dalamud.Utilities;
+using Gameplay.Dalamud.Movement;
 using global::Dalamud.Game.ClientState.Conditions;
 using global::Dalamud.Game.ClientState.Objects.SubKinds;
 using global::Dalamud.Game.ClientState.Objects.Types;
@@ -144,6 +144,8 @@ internal sealed class FloorBossController : IDisposable
             if (!_movementStarted)
             {
                 _navHelper.Cancel();
+                if (UsesSpinStrategy && _ctx.Encounters is Gameplay.Dalamud.Encounter.EncounterMechanicHost host)
+                    host.Navigation.Cancel();
                 _movementStarted = true;
                 _movementStrategy.Start();
                 _recordReplayEvent("boss-movement-started", new { floor = _floor, strategy = _movementStrategy.Name });
@@ -340,34 +342,30 @@ internal sealed class FloorBossController : IDisposable
         _items.IsPomanderAvailableForFloorUse(slot) && ItemPolicy.AllowsCombatBuff(
             _pomanderManager.GetCount(slot), _ctx?.Duty.IsBossFloor == true, overcapRelief);
 
-    private static float LocalStatusRemaining(uint statusId, bool zeroMeansPermanent = false)
-    {
-        var player = Service.LocalPlayer;
-        if (player != null)
-            foreach (var status in player.StatusList)
-                if (status.StatusId == statusId)
-                    return zeroMeansPermanent && status.RemainingTime == 0 ? float.PositiveInfinity : Math.Abs(status.RemainingTime);
-        return 0;
-    }
-
     private unsafe bool TryMaintainBossBuffs(InstanceContentDeepDungeon* dd)
     {
         if (_movementStrategy?.SuppressCombatItems == true && Service.Condition[ConditionFlag.InCombat]) return false;
         if (!_items.CanAttemptPomanderUse()) return false;
         // Defence first. Refresh shortly before expiry rather than repeatedly overwriting active buffs.
         if (CombatBuffUsable(FloorInitPlanner.SteelPomanderSlotIndex) &&
-            FarmingItemPolicy.NeedsBossRefresh(LocalStatusRemaining(SteelStatusId)) &&
+            FarmingItemPolicy.NeedsBossRefresh(FloorItemExecutor.LocalStatusRemaining(SteelStatusId)) &&
             _items.TryUsePomander(FloorInitPlanner.SteelPomanderSlotIndex, dd, "boss steel refresh")) return true;
         if (CombatBuffUsable(FloorInitPlanner.StrengthPomanderSlotIndex) &&
-            FarmingItemPolicy.NeedsBossRefresh(LocalStatusRemaining(StrengthStatusId)) &&
+            FarmingItemPolicy.NeedsBossRefresh(FloorItemExecutor.LocalStatusRemaining(StrengthStatusId)) &&
             _items.TryUsePomander(FloorInitPlanner.StrengthPomanderSlotIndex, dd, "boss strength refresh")) return true;
+        if (dd->DeepDungeonId == 3 && !_ctx.Duty.PassageOpen)
+        {
+            byte companion = _items.AvailableDemiclones(dd).ForBoss(_floor);
+            return companion != 0 && _items.TryDispatchFloorStone(companion, dd,
+                "Orthos boss demiclone", FloorItemUsePurpose.Progression);
+        }
         if (dd->DeepDungeonId == 4 && CombatBuffUsable(FloorInitPlanner.HastePomanderSlotIndex) &&
-            FarmingItemPolicy.NeedsBossRefresh(LocalStatusRemaining(PtHasteStatusId)) &&
+            FarmingItemPolicy.NeedsBossRefresh(FloorItemExecutor.LocalStatusRemaining(PtHasteStatusId)) &&
             _items.TryUsePomander(FloorInitPlanner.HastePomanderSlotIndex, dd, "boss haste refresh")) return true;
         // The PT incense grants Tranquil Moonlight for this floor.
         return dd->DeepDungeonId == 4 &&
             ItemPolicy.AllowsBossSerenity(_items.GetStoneCountAvailableForFloorUse(3), _ctx.Duty.IsBossFloor,
-                LocalStatusRemaining(FloorExplorationController.PtSerenityIncenseStatusId, zeroMeansPermanent: true),
+                FloorItemExecutor.LocalStatusRemaining(FloorExplorationController.PtSerenityIncenseStatusId, zeroMeansPermanent: true),
                 _ctx.Knowledge.Floor?.WasStoneUseConfirmed(3) == true) &&
             _items.TryDispatchFloorStone(3, dd, "boss serenity incense", FloorItemUsePurpose.BossSerenity);
     }

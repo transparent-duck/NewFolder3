@@ -229,7 +229,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
                     _terminalRooms.UpdateResultRoom();
                     return;
                 }
-                if (_terminalRooms.TryUpdatePt99ResultTransfer(dd)) return;
+                if (_terminalRooms.TryUpdateResultTransfer(dd)) return;
 				bool nativeIntuitionActive = false;
 				bool nativeStateAvailable = !requiresIntuitionState ||
 				                            TryGetNativeIntuitionState(out nativeIntuitionActive);
@@ -396,13 +396,16 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 				status = _status;
 				return false;
 			}
-			if (context == null || context.FarmingPlan?.ReusesSave == true || !AllowsCombatChannel)
+			if (context == null || context.FarmingPlan?.ReusesSave == true || _floorRuntime is not { IsDisposed: false })
 				return false;
 
+			// Looking away is required even while a non-combat objective
+			// prevents selecting a target, such as approaching a coffer.
 			context.CombatAssist.Tick(
 				context,
 				context.Duty.IsBossFloor,
 				context.Duty.PassageOpen,
+				AllowsCombatChannel,
 				out status);
 			return true;
 		}
@@ -848,6 +851,12 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 					break;
                 case "MagiciteUseObserved":
                     if (info.UsedMagiciteTypeId is { } typeId) _floorRuntime?.ObserveMagiciteUse(typeId);
+                    break;
+                case "DemicloneUseObserved":
+                    // A manual summon also occupies this floor. Our own item
+                    // request still requires the normal stock confirmation.
+                    if (_floorRuntime is { DungeonId: 3 } floor && info.UsedMagiciteTypeId is { } companion)
+                        floor.ObserveDemicloneUse(companion);
                     break;
                 case "FalsePassageObserved":
                     _floorRuntime?.ObserveFalsePassage();

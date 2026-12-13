@@ -95,6 +95,8 @@ public sealed unsafe class NativeDeepDungeonLogMessageSource : IDisposable
     {
         switch (item.LogMessageId)
         {
+            case 1308:
+            case 1315:
             case 7222:
             case 7256:
             case 7272:
@@ -104,6 +106,7 @@ public sealed unsafe class NativeDeepDungeonLogMessageSource : IDisposable
             case 9209:
             case 9217:
             case 10287:
+            case 10288:
             case 11251:
                 break;
             default:

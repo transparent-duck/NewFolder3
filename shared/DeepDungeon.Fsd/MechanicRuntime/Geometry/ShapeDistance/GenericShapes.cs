@@ -338,6 +338,8 @@ public sealed class SDCone : ShapeDistance
 {
     private readonly float originX, originZ, coneFactor, radius, radiusSq, nlX, nlZ, nrX, nrZ;
 
+    internal bool IsConvex => coneFactor > 0;
+
     public SDCone(WPos Origin, float Radius, Angle CenterDir, Angle HalfAngle)
     {
         originX = Origin.X;

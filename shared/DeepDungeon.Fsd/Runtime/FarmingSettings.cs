@@ -5,6 +5,7 @@ namespace DeepDungeon.Fsd.Runtime;
 public sealed class FarmingSettings
 {
     public uint DungeonId { get; set; } = 4;
+    public int OrthosStartFloor { get; set; } = 1;
     public FarmingMode Mode { get; set; }
     public Dictionary<string, FarmingPreferences> Preferences { get; set; } = new();
 

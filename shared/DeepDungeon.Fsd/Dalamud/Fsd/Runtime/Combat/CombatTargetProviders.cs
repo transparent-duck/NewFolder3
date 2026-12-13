@@ -10,8 +10,7 @@ internal readonly record struct CombatTargetRequest(RunContext? Context, bool Bo
     bool PassageOpen, float Range, EncounterPlanningSnapshot? Snapshot)
 {
     public Vector3? SightOrigin { get; init; }
-    public bool Allowed(IBattleChara target) => Context?.IsCombatTargetSuppressed(target.GameObjectId) != true &&
-        Context?.IsNewCombatTargetAllowed(target) != false &&
+    public bool Allowed(IBattleChara target) => Context?.IsAttackTargetAllowed(target, InCombat) != false &&
         (SightOrigin is not { } origin || !IsSightBlocked(origin, target.Position));
 
     internal static bool IsSightBlocked(Vector3 position, Vector3 target) =>

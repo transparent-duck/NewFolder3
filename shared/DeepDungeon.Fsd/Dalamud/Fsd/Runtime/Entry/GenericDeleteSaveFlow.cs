@@ -279,7 +279,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Entry
 				var distance = NpcInteractionGuard.InteractionRange.Distance(player.Position, npc.Position);
 				if (!NpcInteractionGuard.InteractionRange.HasArrived(player.Position, npc.Position))
 				{
-					if (!moveHelper.VNav.NavmeshReady())
+					if (!Gameplay.Dalamud.World.VNav.NavmeshReady())
 					{
 						SetStatus($"{_dungeon.Name} Del: waiting for navigation mesh");
 						return;

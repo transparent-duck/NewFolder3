@@ -325,9 +325,10 @@ internal sealed class FarmingScenario(FarmingSession session) : IScenario
     {
         _entryFloor = entryFloor;
         _entered = true;
-        ctx.TerminalRewardsRequired =
-            _entryFloor == 91 && ResultAltarPolicy.TryGet(_dungeon.DungeonId, 100, out _) ||
-            _entryFloor == 191 && Potd200RewardPolicy.IsTerminal(_dungeon.DungeonId, 200);
+        // The final set includes the reward room even on the first visit,
+        // before its altar or coffer has been observed. A boss completion
+        // signal alone cannot authorize leaving this set.
+        ctx.TerminalRewardsRequired = entryFloor + 9 == session.Plan.MaxFloor;
         ctx.EntryReadyForDuty = true;
     }
 
@@ -353,6 +354,7 @@ internal sealed class FarmingScenario(FarmingSession session) : IScenario
     {
         1 => "死宮",
         2 => "天宮",
+        3 => "EO",
         _ => "PT"
     };
     private string? ValidateOwnedSave(IReadOnlyList<SaveSlotSnapshot> slots) =>

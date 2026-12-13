@@ -24,11 +24,12 @@ internal static class NavDiag
 /// Session-free navigation verification. Builds the floor bitmap exactly
 /// like the coord pipeline (generated terrain and the current closed doors) then cross-checks flag-graph connectivity against
 /// real A* reachability: every open edge must be reachable, every sealed
-/// edge must not be. Invoked by /newfolder3 fsd nav-debug — no run required.
+/// edge must not be. Invoked by /cc fsd nav-debug — no run required.
 /// </summary>
 internal static class NavDebug
 {
     private static NavigationSurface? _gotoNav;
+    internal static bool GotoActive => _gotoNav != null;
     private static NavBitmap? _gotoMap;
     private static Vector3 _gotoDest;
     private static string _gotoStatus = "";
@@ -38,7 +39,7 @@ internal static class NavDebug
     /// floor bitmap — the same construction the coord pipeline uses, so a
     /// goto exercises real wall knowledge. Rebuilds whenever the floor
     /// changes so a stale layout can never drive movement.</summary>
-    internal static unsafe string StartGoto(Vector3 dest)
+    internal static unsafe string StartGoto(Vector3 dest, NavigationSurface nav)
     {
         StopGoto("");
         var dd = EventFramework.Instance()->GetInstanceContentDeepDungeon();
@@ -46,6 +47,7 @@ internal static class NavDebug
             return "not inside a deep dungeon";
         var pos = Service.LocalPlayer?.Position ?? Vector3.Zero;
         if (!PrepareNavigation(dd)) return FloorMap.Error;
+        _gotoNav = nav;
         _gotoDest = new Vector3(dest.X, pos.Y, dest.Z);
         _gotoStatus = "armed";
         return _gotoStatus;
@@ -60,14 +62,13 @@ internal static class NavDebug
             if (template == null) return false;
             _gotoMap = NavBitmap.Create(template, dd);
         }
-        _gotoNav = new NavigationSurface(() => _gotoMap, null, static () => null);
         _gotoFloor = dd->Floor;
         return true;
     }
 
     internal static void StopGoto(string status)
     {
-        _gotoNav?.Dispose();
+        _gotoNav?.Cancel();
         _gotoNav = null;
         _gotoMap = null;
         _gotoStatus = status;
@@ -75,7 +76,7 @@ internal static class NavDebug
 
     /// <summary>Per-frame drive for the armed goto — ticked from
     /// FsdEngine.Update so it works with no FSD session.</summary>
-    internal static void Tick()
+    internal static unsafe void Tick(bool flowRunning)
     {
         var nav = _gotoNav;
         if (nav == null)
@@ -86,7 +87,13 @@ internal static class NavDebug
             StopGoto("no-player");
             return;
         }
-        var st = nav.Navigate(_gotoDest, player.Position, 0.5f);
+        var dd = EventFramework.Instance()->GetInstanceContentDeepDungeon();
+        if (flowRunning || dd == null || dd->Floor != _gotoFloor)
+        {
+            StopGoto("flow or floor changed");
+            return;
+        }
+        var st = nav.NavigateOnTerrain(_gotoDest, player.Position, 0.5f, _gotoMap);
         _gotoStatus = string.IsNullOrEmpty(nav.Failure)
             ? st.ToString()
             : $"{st} ({nav.Failure})";

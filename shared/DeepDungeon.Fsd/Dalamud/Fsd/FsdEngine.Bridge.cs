@@ -1,3 +1,5 @@
+using Gameplay.Dalamud.Movement;
+using Gameplay.Dalamud.World;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -94,7 +96,7 @@ namespace DeepDungeon.Fsd.Dalamud
 				};
 			}
 
-			if (DeepDungeon.Fsd.Dalamud.moveHelper.VNav.Path.IsRunning() || DeepDungeon.Fsd.Dalamud.moveHelper.VNav.Path.NumWaypoints() > 0)
+			if (Gameplay.Dalamud.World.VNav.Path.IsRunning() || Gameplay.Dalamud.World.VNav.Path.NumWaypoints() > 0)
 			{
 				return new
 				{
@@ -200,8 +202,8 @@ namespace DeepDungeon.Fsd.Dalamud
 			var talkOpen = DeepDungeonUi.IsAddonOpen("Talk") || DeepDungeonUi.IsAddonOpen("EventTalk");
 			var contentsFinderConfirmOpen = DeepDungeonUi.IsAddonOpen("ContentsFinderConfirm");
 			var saveSlots = BuildBridgeSaveSlotSnapshot(out _, out _);
-			var vnavRunning = DeepDungeon.Fsd.Dalamud.moveHelper.VNav.Path.IsRunning();
-			var vnavWaypoints = DeepDungeon.Fsd.Dalamud.moveHelper.VNav.Path.NumWaypoints();
+			var vnavRunning = Gameplay.Dalamud.World.VNav.Path.IsRunning();
+			var vnavWaypoints = Gameplay.Dalamud.World.VNav.Path.NumWaypoints();
 			var inCombat = Service.Condition[ConditionFlag.InCombat];
 			var dutyStateAvailable = _dutyState != null;
 			float? npcDistance = null;
@@ -566,14 +568,14 @@ namespace DeepDungeon.Fsd.Dalamud
 				playerDead = player?.IsDead ?? false,
                 playerHp = player?.CurrentHp, playerMaxHp = player?.MaxHp, playerJobId = player?.ClassJob.RowId,
 				inCombat = Service.Condition[ConditionFlag.InCombat],
-				vnavRunning = DeepDungeon.Fsd.Dalamud.moveHelper.VNav.Path.IsRunning(),
-				vnavWaypoints = DeepDungeon.Fsd.Dalamud.moveHelper.VNav.Path.NumWaypoints(),
+				vnavRunning = Gameplay.Dalamud.World.VNav.Path.IsRunning(),
+				vnavWaypoints = Gameplay.Dalamud.World.VNav.Path.NumWaypoints(),
 				directMovement = new
 				{
-					owner = Utilities.DirectMovementController.ActiveOwner,
-					inputHooksReady = Utilities.DirectMovementController.InputHooksReady,
-					initializationFailure = Utilities.DirectMovementController.InitializationFailure,
-					moduleMvid = typeof(Utilities.DirectMovementController).Module.ModuleVersionId,
+					owner = Gameplay.Dalamud.Movement.DirectMovementController.ActiveOwner,
+					inputHooksReady = Gameplay.Dalamud.Movement.DirectMovementController.InputHooksReady,
+					initializationFailure = Gameplay.Dalamud.Movement.DirectMovementController.InitializationFailure,
+					moduleMvid = typeof(Gameplay.Dalamud.Movement.DirectMovementController).Module.ModuleVersionId,
 				},
                 camera = new { northLocked = _camera.NorthLocked,
                     observedHeadingRadians = _camera.ObservedHeading, headingRadians = _camera.AppliedHeading },
@@ -608,14 +610,6 @@ namespace DeepDungeon.Fsd.Dalamud
                 companions = new
                 {
                     farmingMode = activeHost?.Context?.FarmingPlan?.Mode.ToString(),
-                    rotationProvider = _configuration.Rotation.Provider.ToString(),
-                    rotationSuppressionActive = IsRunActive && activeHost?.Context?.FarmingPlan?.ReusesSave == true,
-                    rotationDesiredEnabled = IsRunActive ? _rotationControl.DesiredEnabled : (bool?)null,
-                    rotationConfigurationError = TryValidateRotation(out var rotationError) ? null : rotationError,
-                    rotationFailure = _rotationControl.FailedProvider?.ToString(),
-                    rsr = ReadRotationState(FsdRotationProvider.RotationSolverReborn).ToString(),
-                    wrath = ReadRotationState(FsdRotationProvider.WrathCombo).ToString(),
-                    prome = ReadRotationState(FsdRotationProvider.PromeRotation).ToString()
                 },
 				saveSlots = BuildBridgeSaveSlotSnapshot(out _, out _),
 				saveDelete = new

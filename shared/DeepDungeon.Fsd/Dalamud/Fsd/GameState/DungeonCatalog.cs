@@ -53,7 +53,7 @@ namespace DeepDungeon.Fsd.Dalamud.GameState
 			Name = "Eureka Orthos",
 			DutyDungeonId = 3,
 			NpcDataId = 1044504,
-			FloorsetNeedleByStartFloor = new Dictionary<int, string>(),
+			FloorsetNeedleByStartFloor = new Dictionary<int, string>() { { 1, "1" }, { 21, "21" } },
 			RecoveryPotionItemId = Service.Item_OrthosPotion,
 			RecoveryPotionName = "Orthodox Recovery Potion",
 			PotsherdItemId = DeepDungeonItems.EoPotsherd,

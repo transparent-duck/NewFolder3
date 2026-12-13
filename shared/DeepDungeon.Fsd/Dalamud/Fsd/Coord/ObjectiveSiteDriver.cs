@@ -321,13 +321,7 @@ internal sealed class ObjectiveSiteDriver : IDisposable
         // interaction) — plain travel does not protect it, so work
         // discovered on route can become head without thrashing mid-
         // interaction. Work no longer needed is removed regardless.
-        // Quota preempts only to finish combat before an open passage —
-        // incidental combat alongside useful room work does not force it.
         ObjectiveSite? head = _routeWork[0].Site;
-        // No passage-open quota preemption here: quota exists only when no
-        // useful work remains, so the route's useful work keeps its head
-        // while combat runs as a side channel; quota reaches head only
-        // when the route is empty (the lone-head path above).
         if (CommitProtected && _committedKey.Length > 0)
         {
             for (var i = 0; i < _routeWork.Count; i++)
@@ -967,10 +961,8 @@ internal sealed class ObjectiveSiteDriver : IDisposable
         bool hoardResolved = fk.HoardProjection.SearchStatus is HoardSearchStatus.Done or HoardSearchStatus.Exhausted;
         fk.SearchObligationsResolved = hoardResolved;
 
-        // Useful work = required work + selected candidates + admitted
-        // chests — computed after real path/admission, never a baseline
-        // guess. Quota exists only to open the way or finish combat when
-        // NO useful work remains.
+        // Keep admitted chests on the route while combat runs alongside travel.
+        // Only chase actively when there is no useful room work left.
         var useful = requiredSites.Count + selectedCandidates.Count + admittedChests;
         if (useful == 0 && fk.DeferredRequiredChestCount == 0 && (!passageOpen || inCombatNow) &&
             !_failedWorkKeys.ContainsKey("quota"))

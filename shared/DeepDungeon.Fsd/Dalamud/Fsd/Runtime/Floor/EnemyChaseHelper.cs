@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using DeepDungeon.Fsd.Core;
 using DeepDungeon.Fsd.Dalamud.GameState;
 using DeepDungeon.Fsd.Dalamud.Runtime.Helpers;
 using FFXIVClientStructs.FFXIV.Client.Game.InstanceContent;
@@ -19,9 +20,8 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 
 		/// <summary>
 		/// Returns a clearing target: aggroed enemy preferred, then a live sticky target,
-		/// then the hostile in the topologically nearest room. A live sticky target is
-		/// re-ranked when the player enters another room, but is replaced only by a
-		/// hostile in a strictly closer room-hop tier.
+		/// then the nearest room, preferring lighter local pulls in Orthos.
+		/// Reconsider a sticky target on room changes or when its protection expires.
 		/// Returns null with an explicit acquisition failure when a new target cannot
 		/// be ranked from the stable floor topology.
 		/// </summary>
@@ -56,6 +56,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 				return null;
 			}
 
+            var orthos = context?.OrthosPull ?? default;
 			// 2. Persist existing clearing target if still alive
 			if (_currentTargetId != 0 && !IsDeprioritized(_currentTargetId))
 			{
@@ -71,6 +72,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 						    out int currentTargetHops))
 					{
 						var revalidatedNearest = PickTopologyNearestHostileAnyRange(
+                            orthos,
 							dd,
 							normalGraph,
 							playerRoomIndex,
@@ -81,9 +83,8 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 						{
 							_lastTopologyPlayerRoomIndex = playerRoomIndex;
 							if (revalidatedNearest.GameObjectId != existing.GameObjectId &&
-							    EnemyChaseTopologyRanking.ShouldReplaceSticky(
-								    currentTargetHops,
-								    revalidatedGraphHops))
+                                OrthosPullPolicy.CompareRooms(revalidatedGraphHops, orthos.IsHeavy(revalidatedNearest.NameId),
+                                    currentTargetHops, orthos.IsHeavy(existing.NameId)) < 0)
 							{
 								return TrackAndReturn(revalidatedNearest, playerRoomIndex);
 							}
@@ -100,6 +101,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 
 			// 3. Acquire by room-graph hops, using XZ distance only within an equal-hop room tier.
 			var nearest = PickTopologyNearestHostileAnyRange(
+                orthos,
 				dd,
 				normalGraph,
 				playerRoomIndex,
@@ -176,6 +178,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
         }
 
 		private unsafe IBattleChara? PickTopologyNearestHostileAnyRange(
+            OrthosPullPolicy orthos,
 			InstanceContentDeepDungeon* dd,
 			NormalFloorGraphSnapshot? normalGraph,
 			int playerRoomIndex,
@@ -203,6 +206,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 			bool foundUnboundHostile = false;
 			bool foundUnreachableHostile = false;
             bool foundExcludedHostile = false;
+            bool needsProtection = false;
 
 			foreach (var obj in Service.GameObjects)
 			{
@@ -218,7 +222,8 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 				if (IsDeprioritized(bnpc.GameObjectId))
 					continue;
 
-				if (!IsNewTargetAllowed(bnpc))
+                bool restricted = orthos.Blocks(bnpc.NameId);
+				if (!restricted && !IsNewTargetAllowed(bnpc))
                 {
                     foundExcludedHostile = true;
                     continue;
@@ -227,19 +232,26 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 				int candidateRoom = RoomGraph.GetRoomIndexForPosition(normalGraph.GetCompleteCenters(dd), bnpc.Position);
 				if (candidateRoom < 0)
 				{
-					foundUnboundHostile = true;
+                    if (!restricted) foundUnboundHostile = true;
 					continue;
 				}
 
 				int candidateHops = normalGraph.RoomDistances[playerRoomIndex, candidateRoom];
 				if (candidateHops < 0 || candidateHops >= 999)
 				{
-					foundUnreachableHostile = true;
+                    if (!restricted) foundUnreachableHostile = true;
 					continue;
 				}
 
+                if (restricted)
+                {
+                    needsProtection = true;
+                    continue;
+                }
+
 				var candidateRank = new EnemyChaseCandidateRank(
 					candidateHops,
+                    orthos.IsHeavy(bnpc.NameId),
 					DistSqXZ(bnpc.Position, playerPosition),
 					bnpc.GameObjectId);
 				if (selected == null || EnemyChaseTopologyRanking.IsBetter(candidateRank, selectedRank))
@@ -252,7 +264,9 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 
 			if (selected == null)
 			{
-				if (foundUnboundHostile)
+                if (needsProtection)
+                    acquisitionFailure = EnemyChaseAcquisitionFailure.NeedsProtection;
+				else if (foundUnboundHostile)
 					acquisitionFailure = EnemyChaseAcquisitionFailure.TargetRoomUnavailable;
 				else if (foundUnreachableHostile)
 					acquisitionFailure = EnemyChaseAcquisitionFailure.TargetRoomUnreachable;
@@ -344,20 +358,17 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 
 	internal readonly record struct EnemyChaseCandidateRank(
 		int GraphHops,
+        bool Heavy,
 		float DistanceSquared,
 		ulong GameObjectId);
 
 	internal static class EnemyChaseTopologyRanking
 	{
-		public static bool ShouldReplaceSticky(int currentGraphHops, int candidateGraphHops)
-		{
-			return candidateGraphHops < currentGraphHops;
-		}
-
 		public static bool IsBetter(in EnemyChaseCandidateRank candidate, in EnemyChaseCandidateRank incumbent)
 		{
-			if (candidate.GraphHops != incumbent.GraphHops)
-				return candidate.GraphHops < incumbent.GraphHops;
+            int priority = OrthosPullPolicy.CompareRooms(candidate.GraphHops, candidate.Heavy,
+                incumbent.GraphHops, incumbent.Heavy);
+            if (priority != 0) return priority < 0;
 
 			int distanceComparison = candidate.DistanceSquared.CompareTo(incumbent.DistanceSquared);
 			return distanceComparison != 0
@@ -376,6 +387,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 		TargetRoomUnavailable,
 		TargetRoomUnreachable,
         Excluded,
+        NeedsProtection,
         NoObservedHostile,
         AttackableWithoutRoomIndex
 	}

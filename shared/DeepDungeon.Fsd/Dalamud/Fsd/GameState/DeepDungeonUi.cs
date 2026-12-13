@@ -183,20 +183,8 @@ namespace DeepDungeon.Fsd.Dalamud.GameState
 			}
 		}
 
-		public static unsafe bool TryGetSelectYesNo(out AtkUnitBase* addon)
-		{
-			addon = null;
-			try
-			{
-				if (TryGetAddon("SelectYesno", out var a) && a->IsAddonAndNodesReady())
-				{
-					addon = a;
-					return true;
-				}
-			}
-			catch { }
-			return false;
-		}
+		public static unsafe bool TryGetSelectYesNo(out AtkUnitBase* addon) =>
+            Gameplay.Dalamud.World.DutyDialogs.TryGetSelectYesNo(out addon);
 
 		public static unsafe bool TryGetSelectString(out AtkUnitBase* addon)
 		{
@@ -262,13 +250,11 @@ namespace DeepDungeon.Fsd.Dalamud.GameState
 
 		public static unsafe bool IsDeleteSaveConfirmationPrompt(AtkUnitBase* addon, out string error)
 		{
-			return IsConfirmationPromptForAddonRow(addon, DeleteSavePromptAddonRowId, "delete", out error);
+			return Gameplay.Dalamud.World.DutyDialogs.IsConfirmationPromptForAddonRow(addon, DeleteSavePromptAddonRowId, "delete", out error);
 		}
 
-		public static unsafe bool IsAbandonDutyConfirmationPrompt(AtkUnitBase* addon, out string error)
-		{
-			return IsConfirmationPromptForAddonRow(addon, AbandonDutyPromptAddonRowId, "abandon duty", out error);
-		}
+		public static unsafe bool IsAbandonDutyConfirmationPrompt(AtkUnitBase* addon, out string error) =>
+            Gameplay.Dalamud.World.DutyDialogs.IsAbandonDutyConfirmationPrompt(addon, out error);
 
 		public static unsafe bool TryGetConfirmationPromptText(AtkUnitBase* addon, out string prompt, out string error)
 		{
@@ -299,53 +285,7 @@ namespace DeepDungeon.Fsd.Dalamud.GameState
 			}
 		}
 
-		private static unsafe bool IsConfirmationPromptForAddonRow(
-			AtkUnitBase* addon,
-			uint addonRowId,
-			string promptKind,
-			out string error)
-		{
-			error = string.Empty;
-			try
-			{
-				if (addon == null || !addon->IsAddonAndNodesReady())
-				{
-					error = $"{promptKind} confirmation is not ready";
-					return false;
-				}
 
-				var promptNode = ((AddonSelectYesno*)addon)->PromptText;
-				var prompt = promptNode == null ? string.Empty : promptNode->NodeText.ExtractText();
-				var expected = Service.DataManager
-					.GetExcelSheet<Lumina.Excel.Sheets.Addon>()?
-					.GetRow(addonRowId)
-					.Text
-					.ExtractText();
-				var expectedPrefix = expected?
-					.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-					.FirstOrDefault();
-				if (string.IsNullOrWhiteSpace(expectedPrefix))
-				{
-					error = $"{promptKind} confirmation text row {addonRowId} is unavailable";
-					return false;
-				}
-
-				var normalizedPrompt = string.Concat(prompt.Where(character => !char.IsWhiteSpace(character)));
-				var normalizedExpected = string.Concat(expectedPrefix.Where(character => !char.IsWhiteSpace(character)));
-				if (!normalizedPrompt.Contains(normalizedExpected, StringComparison.Ordinal))
-				{
-					error = $"unexpected confirmation prompt; expected Addon row {addonRowId}, actual: {prompt}";
-					return false;
-				}
-
-				return true;
-			}
-			catch (Exception ex)
-			{
-				error = $"{promptKind} confirmation validation failed: {ex.Message}";
-				return false;
-			}
-		}
 
 		private static bool HasVisibleEntryModal() =>
 			IsAddonVisible("SelectString") || IsAddonVisible("SelectYesno") ||

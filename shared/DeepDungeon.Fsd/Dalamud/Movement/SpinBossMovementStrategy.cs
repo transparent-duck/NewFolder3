@@ -1,3 +1,4 @@
+using Gameplay.Dalamud.Movement;
 using System;
 using System.Numerics;
 using Dalamud.Game.ClientState.Objects.Enums;
@@ -10,15 +11,11 @@ namespace DeepDungeon.Fsd.Dalamud.Movement;
 /// <summary>FSD owns selection and lifetime; SpinningMob owns the orbit calculation.</summary>
 internal sealed unsafe class SpinBossMovementStrategy(SpinningMob spin) : IBossMovementStrategy
 {
-    private static readonly TimeSpan UserCancelCooldown = TimeSpan.FromSeconds(2);
-    private DateTime _resumeAfterUtc;
-    private bool _hadOwnership;
-
     public string Name => "spin";
     public bool SuppressCombatItems => true;
     public bool RequestsNorthCamera { get; private set; }
 
-    public void Start() => _resumeAfterUtc = DateTime.MinValue;
+    public void Start() { }
 
     public string Update(InstanceContentDeepDungeon* dungeon)
     {
@@ -31,25 +28,14 @@ internal sealed unsafe class SpinBossMovementStrategy(SpinningMob spin) : IBossM
     private string UpdateCore(InstanceContentDeepDungeon* dungeon)
     {
         RequestsNorthCamera = false;
-        if (_hadOwnership && !spin.IsOwnedBy(this))
-        {
-            _hadOwnership = false;
-            if (spin.WasCancelledByUser)
-                _resumeAfterUtc = DateTime.UtcNow + UserCancelCooldown;
-        }
-
-        // A manual command can replace the automatic session. Do not tick or stop it.
+        Gameplay.Dalamud.World.VNavSession.ClaimNavigation(this);
         if (spin.IsActive && !spin.IsOwnedBy(this))
             return "Boss floor - yielding to manual spin";
         if (UserMovementInput.IsActive)
         {
             spin.StopOwned(this);
-            _hadOwnership = false;
-            _resumeAfterUtc = DateTime.UtcNow + UserCancelCooldown;
-        }
-        if (DateTime.UtcNow < _resumeAfterUtc)
             return "Boss floor - yielding to player input";
-
+        }
         if (!spin.IsOwnedBy(this))
         {
             var player = Service.LocalPlayer;
@@ -58,7 +44,6 @@ internal sealed unsafe class SpinBossMovementStrategy(SpinningMob spin) : IBossM
             var boss = FindBoss(player.Position);
             if (boss == null || !spin.StartOwned(boss, this))
                 return "Boss floor - waiting for spin target";
-            _hadOwnership = true;
         }
 
         if (spin.TryUpdateOwned(this))
@@ -68,8 +53,6 @@ internal sealed unsafe class SpinBossMovementStrategy(SpinningMob spin) : IBossM
         }
         if (spin.WasCancelledByUser)
         {
-            _hadOwnership = false;
-            _resumeAfterUtc = DateTime.UtcNow + UserCancelCooldown;
             return "Boss floor - yielding to player input";
         }
         return "Boss floor - orbit waiting for movement control";
@@ -77,8 +60,8 @@ internal sealed unsafe class SpinBossMovementStrategy(SpinningMob spin) : IBossM
 
     public void Stop()
     {
+        Gameplay.Dalamud.World.VNavSession.ReleaseNavigation(this);
         spin.StopOwned(this);
-        _hadOwnership = false;
         RequestsNorthCamera = false;
     }
 

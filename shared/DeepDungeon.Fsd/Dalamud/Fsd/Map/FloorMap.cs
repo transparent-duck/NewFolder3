@@ -144,7 +144,8 @@ internal sealed class FloorMap
     private FloorMap(FloorMapKey key)
     {
         Key = key;
-        var bitmap = MasterPlayer.MechanicRuntime.EncounterCatalog.ReadBossFloor(key.Set, key.Territory);
+        var bitmap = MasterPlayer.MechanicRuntime.EncounterCatalog.ReadBossFloor(key.Set, key.Territory)
+            ?? throw new InvalidDataException($"Missing boss floor for set {key.Set}, territory {key.Territory}.");
         Width = bitmap.Width;
         Height = bitmap.Height;
         Origin = new(bitmap.Origin.X, 0, bitmap.Origin.Y);

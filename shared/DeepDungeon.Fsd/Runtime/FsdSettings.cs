@@ -9,7 +9,6 @@ public sealed class FsdSettings
 
     public FarmingSettings Farming { get; set; } = new();
 
-    public FsdRotationSettings Rotation { get; set; } = new();
 
     public bool AutoUseRecoveryPotion { get; set; }
     public int RecoveryPotionHpThresholdPercent { get; set; } = 90;

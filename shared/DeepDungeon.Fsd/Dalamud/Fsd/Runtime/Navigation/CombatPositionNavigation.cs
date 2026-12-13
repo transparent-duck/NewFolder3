@@ -163,23 +163,29 @@ internal static unsafe class CombatPositionNavigation
     public static Vector3? BitmapGroundPoint(INavigationGrid map, Vector3 seed,
         float horizontalExtent = 0.4f, float verticalExtent = 1.6f)
     {
-        var framework = Framework.Instance();
-        var module = framework == null ? null : framework->BGCollisionModule;
-        if (module == null || module->ShuttingDown || module->SceneManager == null ||
-            module->SceneManager->NumScenes == 0)
-            return null;
         var origin = seed + new Vector3(0, verticalExtent, 0);
-        if (!BGCollisionModule.RaycastMaterialFilter(origin, new Vector3(0, -1, 0),
-                out var hit, verticalExtent * 2f))
+        if (!TryRaycastGround(origin, verticalExtent * 2f, out var p))
             return null;
-        var p = hit.Point;
-        if (!CombatPositionPolicy.IsFinite(p)) return null;
         float dx = p.X - seed.X, dz = p.Z - seed.Z;
         if (dx * dx + dz * dz > horizontalExtent * horizontalExtent ||
             Math.Abs(p.Y - seed.Y) > verticalExtent)
             return null;
         var (x, y) = map.WorldToGrid(p);
         return map.IsFree(x, y) ? p : null;
+    }
+
+    internal static bool TryRaycastGround(Vector3 origin, float distance, out Vector3 ground)
+    {
+        ground = default;
+        var framework = Framework.Instance();
+        var module = framework == null ? null : framework->BGCollisionModule;
+        if (module == null || module->ShuttingDown || module->SceneManager == null ||
+            module->SceneManager->NumScenes == 0 ||
+            !BGCollisionModule.RaycastMaterialFilter(origin, -Vector3.UnitY, out var hit, distance) ||
+            !CombatPositionPolicy.IsFinite(hit.Point))
+            return false;
+        ground = hit.Point;
+        return true;
     }
 
 }

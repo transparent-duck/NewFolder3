@@ -235,7 +235,7 @@ internal sealed class DungeonEntryController : IDisposable
         if (npc == null || player == null) { SetStatus("等待入口 NPC 與角色。"); return; }
         if (!NpcInteractionGuard.InteractionRange.HasArrived(player.Position, npc.Position))
         {
-            if (!moveHelper.VNav.NavmeshReady()) { SetStatus("等待入口導航網格。"); return; }
+            if (!Gameplay.Dalamud.World.VNav.NavmeshReady()) { SetStatus("等待入口導航網格。"); return; }
             var state = _navigation!.Navigate(npc.Position, player.Position, NpcInteractionGuard.InteractionRange);
             SetStatus($"前往入口 NPC：{state}");
             return;

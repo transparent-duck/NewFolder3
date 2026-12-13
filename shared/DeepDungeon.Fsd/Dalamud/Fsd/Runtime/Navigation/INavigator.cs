@@ -18,6 +18,8 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Navigation
 		/// Cancel all active navigation requests.
 		/// </summary>
 		void CancelAll();
+
+        bool TryCancelOrphanedPathfind();
 	}
 }
 

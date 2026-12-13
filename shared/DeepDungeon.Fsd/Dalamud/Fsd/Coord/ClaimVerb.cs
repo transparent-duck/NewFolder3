@@ -22,7 +22,7 @@ internal readonly record struct AttackTargetVerb(ulong TargetId, Vector3 Positio
     public string Describe() => $"attack({TargetId:X})";
 }
 
-internal readonly record struct ChestTargetVerb(ulong TargetId, Vector3 Position, DeepDungeon.Fsd.Core.NavigationRange Range) : IClaimVerb
+internal readonly record struct ChestTargetVerb(ulong TargetId, Vector3 Position, NavigationRange Range) : IClaimVerb
 {
     public string Describe() => $"chest({TargetId:X})";
 }

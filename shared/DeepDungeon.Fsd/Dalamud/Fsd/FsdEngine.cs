@@ -1,3 +1,5 @@
+using Gameplay.Dalamud.Movement;
+using Gameplay.Dalamud.World;
 using global::Dalamud.Interface.Textures;
 using global::Dalamud.Plugin.Services;
 using System;
@@ -32,8 +34,7 @@ namespace DeepDungeon.Fsd.Dalamud
         private readonly Action<DeepDungeonStateSnapshot>? _stateObserver;
         private readonly NativeDeepDungeonLogMessageSource _logMessageSource;
 
-        private readonly FsdRotationController _rotationControl;
-        private readonly Runtime.Navigation.FsdCameraController _camera = new();
+        private readonly AutoCameraController _camera = new();
         
 		private RunHost? _ddHost = null;
         private int _fsfScenarioIndex = 1;
@@ -105,7 +106,6 @@ namespace DeepDungeon.Fsd.Dalamud
             LoadProgressionCheckpoint();
             Map.FloorMapSource.Live?.Initialize(pluginConfigDirectory);
             Map.FloorMapSource.Select(_configuration.UseBuiltInFloorMaps);
-            _rotationControl = new(ReadRotationState, SetRotationEnabled, RecordRotationControl);
             _executionLease = executionLease;
             _hostIdentity = hostIdentity;
             _hostVersion = hostVersion;
@@ -168,7 +168,7 @@ namespace DeepDungeon.Fsd.Dalamud
                 _configuration.NecromancerFsdScenarioIndex = 1;
                 _configuration.Save();
             }
-            if (_configuration.Farming.DungeonId is not (1 or 2 or 4))
+            if (_configuration.Farming.DungeonId is not (1 or 2 or 3 or 4))
                 _configuration.Farming.DungeonId = 4;
             int index = _configuration.Farming.DungeonId == 4
                 ? Math.Clamp(_configuration.NecromancerFsdScenarioIndex, 0, 1)
@@ -311,12 +311,10 @@ namespace DeepDungeon.Fsd.Dalamud
                 Map.FloorMapSource.ActiveLive?.Observe();
             _stateObserver?.Invoke(_currentDeepDungeonState);
             // Tick the host to allow entry flows outside duty (FSD mode)
-            UpdateCompanionControls();
             _ddHost?.Update(framework);
             _camera.Update(_ddHost?.FsdActive == true,
                 _ddHost?.FloorController.CameraChestPosition, DateTime.UtcNow,
                 _ddHost?.FloorController.BossRequestsNorthCamera == true);
-            UpdateCompanionControls();
             if (_detailedMapCatalogManager.ActiveRunSnapshot != null &&
                 _ddHost?.FsdActive != true)
             {
@@ -326,7 +324,7 @@ namespace DeepDungeon.Fsd.Dalamud
                 _executionLease.Release();
             UpdateBridgeLeaveDuty(framework);
             UpdateBridgeDeleteSaveSlot(framework);
-            Coord.NavDebug.Tick();
+            Coord.NavDebug.Tick(IsRunActive);
 
 
 
@@ -510,7 +508,6 @@ namespace DeepDungeon.Fsd.Dalamud
         public void Dispose()
         {
             Map.FloorMapSource.Live?.Dispose();
-            _rotationControl.Reset();
             Service.ClientState.TerritoryChanged -= OnTerritoryChanged;
             ResetRoomPresentation();
             _detailedMapCatalogManager.ReleaseRunSnapshot();
@@ -528,29 +525,6 @@ namespace DeepDungeon.Fsd.Dalamud
             _recoveryPotion = null;
             if (_executionLease.IsHeld)
                 _executionLease.Release();
-        }
-
-        private static bool DispatchCompanionCommand(string command)
-        {
-            // One slash command only: never let a field accidentally send chat.
-            string trimmed = command.Trim();
-            if (!trimmed.StartsWith('/') || trimmed.IndexOfAny(['\r', '\n', '\0']) >= 0)
-            {
-                Service.Log.Warning("[FSD] Rejected invalid companion command.");
-                return false;
-            }
-            try
-            {
-                if (Service.CommandManager.ProcessCommand(trimmed))
-                    return true;
-                OmenTools.OmenService.ChatManager.Instance().SendMessage(trimmed);
-                return true;
-            }
-            catch (Exception error)
-            {
-                Service.Log.Error($"[FSD] Companion command failed: {error}");
-                return false;
-            }
         }
     }
 }

@@ -66,7 +66,9 @@ public sealed class Plugin : IDalamudPlugin, IDisposable
                     .Disable<UseActionManager>());
             omenInitialized = true;
             nativeInteropInitialized = true;
-            ExpansionInterop.Initialize(sigScanner.SearchBase);
+            ExpansionInterop.Init(sigScanner.SearchBase, out var unresolvedAddresses);
+            if (unresolvedAddresses.Count != 0)
+                throw new InvalidOperationException($"Unresolved native addresses: {string.Join(", ", unresolvedAddresses)}");
 
             _configuration =
                 pluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
@@ -176,7 +178,7 @@ public sealed class Plugin : IDalamudPlugin, IDisposable
             RollBack(() => communityEvidenceCollector?.Dispose(), rollbackErrors);
             RollBack(() => usageTelemetryCollector?.Dispose(), rollbackErrors);
             RollBack(() => longRunLogCollector?.Dispose(), rollbackErrors);
-            RollBack(() => { if (nativeInteropInitialized) ExpansionInterop.Uninitialize(); }, rollbackErrors);
+            RollBack(() => { if (nativeInteropInitialized) ExpansionInterop.Uninit(); }, rollbackErrors);
             RollBack(() => { if (omenInitialized) DService.Uninit(); }, rollbackErrors);
 
             if (rollbackErrors.Count == 0)
@@ -265,7 +267,7 @@ public sealed class Plugin : IDalamudPlugin, IDisposable
         _communityEvidenceCollector?.Dispose();
         _usageTelemetryCollector?.Dispose();
         _longRunLogCollector?.Dispose();
-        ExpansionInterop.Uninitialize();
+        ExpansionInterop.Uninit();
         DService.Uninit();
         _disposed = true;
     }

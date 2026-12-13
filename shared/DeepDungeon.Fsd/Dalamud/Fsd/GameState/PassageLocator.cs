@@ -15,11 +15,12 @@ namespace DeepDungeon.Fsd.Dalamud.GameState
     /// </summary>
     internal static class PassageLocator
     {
+        internal const uint OrthosPassageBaseId = 0x1EB867;
         private static readonly uint[] PassageBaseIds =
         {
             0x1EA094, // CairnPalace (POTD)
             0x1EA9A3, // BeaconHoH   (HOH)
-            0x1EB867, // PylonEO     (EO)
+            OrthosPassageBaseId,
             0x1EBE24  // PylonPT     (PT)
         };
 

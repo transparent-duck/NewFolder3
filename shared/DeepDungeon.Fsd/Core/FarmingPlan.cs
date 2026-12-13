@@ -34,9 +34,9 @@ public sealed record FarmingPlan(
         out FarmingPlan? plan, out string error, uint dungeonId = 4)
     {
         plan = null;
-        bool validProgressionStart = dungeonId is (1 or 2 or 4) && startFloor == 1;
+        bool validProgressionStart = startFloor == 1 || dungeonId == 3 && startFloor == 21;
         error = !Enum.IsDefined(mode) || !Enum.IsDefined(saveUse) ? "未知玩法或存檔用途。"
-            : dungeonId is not (1 or 2 or 4) ? "不支援此地宮。"
+            : dungeonId is not (1 or 2 or 3 or 4) ? "不支援此地宮。"
             : dungeonId != 4 && mode != FarmingMode.DeepProgression ? "此地宮目前只支援深層攻略模式。"
             : cycles < 1 ? "循環次數必須至少為 1。"
             : mode == FarmingMode.Hoard && saveUse != SaveUse.Create

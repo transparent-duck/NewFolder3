@@ -1,3 +1,4 @@
+using Gameplay.Dalamud.World;
 using System.Security.Cryptography;
 using System.Text.Json;
 using DeepDungeon.Fsd.Core;
@@ -48,7 +49,7 @@ internal partial class FsdEngine
     {
         var checkpoint = JsonSerializer.Deserialize<ProgressionCheckpoint>(File.ReadAllBytes(_checkpointPath));
         if (checkpoint is not { Character: > 0, CompletedCycles: >= 0, Failures: >= 0,
-                Plan: { Mode: FarmingMode.DeepProgression, SaveUse: SaveUse.Create, DungeonId: 1 or 2 or 4,
+                Plan: { Mode: FarmingMode.DeepProgression, SaveUse: SaveUse.Create, DungeonId: 1 or 2 or 3 or 4,
                     TargetCycles: > 0, HoldAfterClear: false, StopAfterFloor: null },
                 Slot: { Index: >= 0, Empty: false, Enterable: true, RowFingerprint.Length: 64 },
                 SettingsFingerprint.Length: 64 } ||

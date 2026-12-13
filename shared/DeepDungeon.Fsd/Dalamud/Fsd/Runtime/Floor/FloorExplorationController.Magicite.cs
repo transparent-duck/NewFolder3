@@ -9,6 +9,26 @@ internal sealed partial class FloorExplorationController
 {
     internal const uint PtSerenityIncenseStatusId = 4584;
     private bool _magiciteAwaitingRelease;
+    private OrthosDemiclones? _lastDemiclones;
+
+    private unsafe void ObserveDemicloneStock(InstanceContentDeepDungeon* dd)
+    {
+        var stock = OrthosDemiclones.Read(dd->Magicite);
+        if (_lastDemiclones == stock) return;
+        var previous = _lastDemiclones;
+        _lastDemiclones = stock;
+        RecordReplayEvent("orthos-demiclone-stock", new
+        {
+            floor = Floor, previous, stock, recentSilverChest = RecentChest(FloorChestKind.Silver)?.EntityId
+        });
+    }
+
+    internal void ObserveDemicloneUse(byte typeId)
+    {
+        if (IsDisposed) return;
+        _ctx.Knowledge.Floor?.RecordConfirmedStoneUse(typeId);
+        RecordReplayEvent("demiclone-use-observed", new { floor = Floor, typeId });
+    }
 
     internal void ObserveMagiciteUse(byte typeId)
     {
@@ -59,13 +79,21 @@ internal sealed partial class FloorExplorationController
         return 0;
     }
 
-    private unsafe byte SelectSilverOvercapStone(InstanceContentDeepDungeon* dd)
+    private unsafe byte SelectSilverOvercapStone(InstanceContentDeepDungeon* dd, uint rewardRow)
     {
         if (dd->DeepDungeonId == 2)
         {
             if (UsesProgressionItemPolicy && !CanSpendProgressionCurrentFloorItem()) return 0;
             return HohMagicitePolicy.ShouldUse(dd->Floor, overflow: true, alreadyUsedThisFloor: false)
                 ? FindAvailableHohMagicite(dd) : (byte)0;
+        }
+        if (dd->DeepDungeonId == 3)
+        {
+            bool survival = _normalActivity.InCombat && _ctx.OrthosPull.Restricted &&
+                (OrthosDemiclones.NeedsHealing(dd->DeepDungeonStatusId, dd->DeepDungeonDangerId) ||
+                 _ctx.OrthosPull.PotionsBanned);
+            bool needsCombat = !_ctx.Duty.PassageOpen || _normalActivity.InCombat;
+            return Items.AvailableDemiclones(dd).ForSilverChest(rewardRow, needsCombat, survival);
         }
         if (dd->DeepDungeonId != 4) return 0;
         if (HasLocalPlayerStatus(PtSerenityIncenseStatusId)) return 0;

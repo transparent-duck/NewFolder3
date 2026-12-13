@@ -71,6 +71,7 @@ internal interface INativeBoundary
     /// Shared verbs are interpreted by the boundary itself; unknown/profile
     /// verbs must return Failed — never silently drop or reinterpret.
     /// </summary>
+    NavigationReceipt Receipt { get; }
     NavResult Execute(IClaimVerb? verb);
     NavOutcome Navigate(Vector3 dest, float arrivalRadius);
     void CancelMovement();

@@ -1,5 +1,7 @@
+using Gameplay.Dalamud.World;
 using DeepDungeon.Fsd.Core;
 using System.Numerics;
+using DeepDungeon.Fsd.Dalamud.GameState;
 using DeepDungeon.Fsd.Dalamud.Runtime.Navigation;
 using FFXIVClientStructs.FFXIV.Client.Game.InstanceContent;
 using global::Dalamud.Game.ClientState.Conditions;
@@ -14,36 +16,40 @@ internal sealed partial class TerminalRoomController
     private DateTime _terminalTransferStarted, _terminalTransferNextTick, _terminalTransferNextInteract;
     private bool _terminalTransferLandingObserved;
 
-    public unsafe bool TryUpdatePt99ResultTransfer(InstanceContentDeepDungeon* dd)
+    public unsafe bool TryUpdateResultTransfer(InstanceContentDeepDungeon* dd)
     {
-        if (Service.ClientState.TerritoryType == EncounterCatalog.StandalonePt99Territory ||
-            !Pt99TransitionPolicy.CanApproach(dd->DeepDungeonId, dd->Floor,
-            Service.Condition[ConditionFlag.InCombat], _ctx.Duty.PassageOpen)) return false;
+        if (dd->Floor != 99 || Service.ClientState.TerritoryType == EncounterCatalog.StandalonePt99Territory) return false;
+        bool orthos = dd->DeepDungeonId == DungeonCatalog.EurekaOrthos.DutyDungeonId;
+        bool inCombat = Service.Condition[ConditionFlag.InCombat];
+        if (orthos ? inCombat || !_ctx.Duty.PassageOpen :
+            !Pt99TransitionPolicy.CanApproach(dd->DeepDungeonId, dd->Floor, inCombat, _ctx.Duty.PassageOpen)) return false;
         var now = DateTime.UtcNow;
         if (now < _terminalTransferNextTick) return _terminalTransferStarted != default;
         _terminalTransferNextTick = now.AddMilliseconds(500);
         IGameObject? portal = null;
         IGameObject? passage = null;
+        var passageId = orthos ? PassageLocator.OrthosPassageBaseId : Pt99TransitionPolicy.PassageBaseId;
         foreach (var obj in Service.GameObjects)
         {
-            if (obj.ObjectKind == ObjectKind.EventObj && obj.BaseId == Pt99TransitionPolicy.ResultPortalBaseId && obj.IsTargetable)
+            if (obj.ObjectKind != ObjectKind.EventObj) continue;
+            if (!orthos && obj.BaseId == Pt99TransitionPolicy.ResultPortalBaseId && obj.IsTargetable)
                 portal = obj;
-            else if (obj.ObjectKind == ObjectKind.EventObj && obj.BaseId == Pt99TransitionPolicy.PassageBaseId)
+            else if (obj.BaseId == passageId)
                 passage = obj;
         }
-        if (portal == null && _terminalTransferStarted == default) return false;
         var player = Service.LocalPlayer;
         if (player == null) return false;
         if (_terminalTransferStarted == default)
         {
-            if (portal == null) return false;
-            DestroyFloorRuntime(dd->Floor, "pt99-result-transfer");
+            var entry = orthos ? passage : portal;
+            if (entry == null) return false;
+            DestroyFloorRuntime(dd->Floor, orthos ? "eo99-result-transfer" : "pt99-result-transfer");
             _terminalTransferStarted = now;
-            Service.Log.Info($"[PT99.Transfer] Post-boss portal observed: id={portal.GameObjectId}, baseId={portal.BaseId}, position={portal.Position}; awaiting native floor100 after interaction.");
-            RecordReplayEvent("pt99-result-portal-observed", new
+            Service.Log.Info($"[ResultRoom] Post-boss transfer: id={entry.GameObjectId}, baseId={entry.BaseId}, position={entry.Position}.");
+            RecordReplayEvent(orthos ? "eo99-result-passage-observed" : "pt99-result-portal-observed", new
             {
-                floor = dd->Floor, portal.GameObjectId, portal.BaseId,
-                position = new { portal.Position.X, portal.Position.Y, portal.Position.Z }
+                floor = dd->Floor, entry.GameObjectId, entry.BaseId,
+                position = new { entry.Position.X, entry.Position.Y, entry.Position.Z }
             });
         }
         if ((now - _terminalTransferStarted).TotalSeconds > 60)
@@ -58,11 +64,11 @@ internal sealed partial class TerminalRoomController
             _navHelper.Cancel();
             return true;
         }
-        if (passage != null && (_terminalTransferLandingObserved || Pt99TransitionPolicy.OnPassageSide(
+        if (passage != null && (orthos || _terminalTransferLandingObserved || Pt99TransitionPolicy.OnPassageSide(
             portal == null ? float.PositiveInfinity : Vector3.Distance(player.Position, portal.Position),
             Vector3.Distance(player.Position, passage.Position))))
         {
-            if (!_terminalTransferLandingObserved)
+            if (!orthos && !_terminalTransferLandingObserved)
             {
                 _terminalTransferLandingObserved = true;
                 _navHelper.Cancel();
@@ -75,9 +81,9 @@ internal sealed partial class TerminalRoomController
                 });
             }
             var passageNavigation = _navHelper.Navigate(ResolvePassageWalkingPosition(passage.Position), player.Position, 0.5f);
-            Status = _ctx.StatusLine = "99層已通關：跨越峽谷後前往傳送裝置，等待100層";
+            Status = _ctx.StatusLine = "99層已通關，前往傳送裝置，等待100層";
             if (passageNavigation is NavigationState.Failed or NavigationState.StuckGiveUp)
-                StopResultReview("99層跨越峽谷後的傳送裝置導航失敗；已保留副本。", now);
+                StopResultReview("99層傳送裝置導航失敗，已保留副本。", now);
             return true;
         }
         if (portal == null || _terminalTransferLandingObserved) return true;

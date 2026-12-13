@@ -1,3 +1,4 @@
+using MasterPlayer.MechanicRuntime;
 using DeepDungeon.Fsd.Core;
 using System;
 using System.Numerics;
@@ -41,9 +42,9 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Navigation
 			Func<bool>? isPathfindInProgress = null)
 		{
 			_navigator = navigator ?? throw new ArgumentNullException(nameof(navigator));
-			_isPathRunning = isPathRunning ?? DeepDungeon.Fsd.Dalamud.moveHelper.VNav.Path.IsRunning;
+			_isPathRunning = isPathRunning ?? Gameplay.Dalamud.World.VNav.Path.IsRunning;
 			_isPathfindInProgress = isPathfindInProgress ??
-				DeepDungeon.Fsd.Dalamud.moveHelper.VNav.SimpleMove.PathfindInProgress;
+				Gameplay.Dalamud.World.VNav.SimpleMove.PathfindInProgress;
 			_clock = clock ?? (() => DateTime.Now);
 			_logInfo = logInfo ?? (message => Service.Log.Info(message));
 			_logWarning = logWarning ?? (message => Service.Log.Warning(message));
@@ -125,9 +126,9 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Navigation
 					else if ((now - _pathfindPendingSince).TotalSeconds > PathfindPendingTimeoutSeconds)
 					{
 						_logWarning($"[NavigationHelper] Pathfind pending >{PathfindPendingTimeoutSeconds:F0}s; cancelling dead request");
-						try { _navigator.CancelAll(); } catch { }
+						if (!_navigator.TryCancelOrphanedPathfind()) return NavigationState.StuckRepathing;
 						_pathfindPendingSince = DateTime.MinValue;
-						pathfindPending = false;
+						return NavigationState.StuckRepathing;
 					}
 				}
 				else
@@ -229,21 +230,4 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Navigation
 	/// <summary>
 	/// Navigation state returned by NavigationHelper.Navigate()
 	/// </summary>
-	public enum NavigationState
-	{
-		/// <summary>Moving toward destination normally</summary>
-		Moving,
-
-		/// <summary>Arrived at destination (within threshold)</summary>
-		Arrived,
-
-		/// <summary>Stuck detected, repathing in progress</summary>
-		StuckRepathing,
-
-		/// <summary>Stuck 3 times, gave up on this destination</summary>
-		StuckGiveUp,
-
-		/// <summary>VNav pathfinding failed to start</summary>
-		Failed
-	}
 }

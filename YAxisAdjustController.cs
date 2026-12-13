@@ -1,8 +1,8 @@
 using Dalamud.Bindings.ImGui;
 using Dalamud.Hooking;
 using Dalamud.Plugin.Services;
-using DeepDungeon.Fsd.Dalamud;
 using DeepDungeon.Fsd.Runtime;
+using Gameplay.Dalamud.World;
 using FFXIVClientStructs.FFXIV.Application.Network;
 using OmenTools;
 using OmenTools.Extensions;
@@ -49,7 +49,7 @@ internal sealed unsafe class YAxisAdjustController : IDisposable
         {
             _lastPolicyRevision = state.Revision;
             if (_configuration.AutoYAxisAdjustment &&
-                DeepDungeonFloorClassifier.AutomaticYOffset(state) is float offset)
+                DeepDungeonFloorPresentation.AutomaticYOffset(state) is float offset)
             {
                 if (offset != 0f && _configuration.MovementYDisableInParty && _party.Length > 1)
                     offset = 0f;
