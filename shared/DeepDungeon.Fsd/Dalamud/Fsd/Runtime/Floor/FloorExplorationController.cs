@@ -30,6 +30,7 @@ internal sealed partial class FloorExplorationController : IDisposable
     internal delegate void NativeStateSnapshotRecorder(string checkpoint, bool force, bool nativeStateAvailable, bool nativeIntuitionActive);
     private readonly RunContext _ctx;
     private readonly EnemyChaseHelper _chaseHelper;
+    private readonly OrthosGroundPull _groundPull;
     private readonly PomanderManager _pomanderManager;
     private readonly ChatWatchers? _chatWatchers;
     private readonly IRunTelemetryObserver? _runTelemetryObserver;
@@ -92,6 +93,7 @@ internal sealed partial class FloorExplorationController : IDisposable
         RunTelemetry = runTelemetry;
         Items = items;
         _ctx = context;
+        _groundPull = new(context, record);
         _chaseHelper = chase; _pomanderManager = pomanders; _chatWatchers = watchers;
         context.ClearingTargetId = null;
         context.OrthosPull = default;
@@ -133,6 +135,7 @@ internal sealed partial class FloorExplorationController : IDisposable
             return;
 
         IsDisposed = true;
+        _groundPull.Interrupt();
         _ctx.OrthosPull = default;
         NormalGraph = null;
         NativeIntuitionActive = null;
@@ -301,6 +304,12 @@ bool primaryOwnsOperation = true)
                 reason = EnemyChaseAcquisitionFailure.AttackableWithoutRoomIndex;
             }
         }
+        if (_groundPull.HasWork)
+        {
+            target = _groundPull.Select(target, allowNew, position, _navigation?.DutyTerrain, range);
+            if (target?.GameObjectId == _groundPull.TargetId)
+                reason = EnemyChaseAcquisitionFailure.None;
+        }
         _ctx.ClearingTargetId = target?.GameObjectId;
         _needsPullProtection = allowNew && reason == EnemyChaseAcquisitionFailure.NeedsProtection;
         if (reason != _lastChaseAcquisitionFailure)
@@ -362,13 +371,16 @@ bool primaryOwnsOperation = true)
         if (_ctx == null || Service.LocalPlayer is not { IsDead: false } player ||
             CombatTargetingHelpers.GetBattleCharaByGameObjectId(goal.TargetId) is not { IsDead: false, CurrentHp: > 0 } target)
         {
+            _groundPull.Interrupt();
             _navigation!.Cancel();
             return NavOutcome.Pending;
         }
-        _coordRecoveryController ??= new(_ctx, _chaseHelper, RunTelemetry,
-            _combatActionEvidence ??= new(_ctx.Encounters as EncounterMechanicHost),
-            status => _status = status, RecordReplayEvent);
+        _combatActionEvidence ??= new(_ctx.Encounters as EncounterMechanicHost);
         var range = _ctx.CombatAssist.GetEngageRange();
+        if (_groundPull.TargetId == goal.TargetId)
+            return _groundPull.Navigate(_navigation!, player, target, range, _combatActionEvidence);
+        _coordRecoveryController ??= new(_ctx, _chaseHelper, RunTelemetry, _combatActionEvidence,
+            _groundPull, status => _status = status, RecordReplayEvent);
         if (!float.IsFinite(range) || range <= 0) range = CombatPositionPolicy.DefaultAttackRange(player.ClassJob.RowId);
         return _coordRecoveryController.Navigate(_navigation!, target, player, goal.Position, range, DateTime.UtcNow);
     }
@@ -568,6 +580,8 @@ bool primaryOwnsOperation = true)
                 evidence,
                 boundary,
                 passageActorPos);
+            if (_groundPull.TargetId != 0 && !_groundPull.OwnsFrame)
+                _groundPull.Interrupt();
             if (takeoverChanged)
             {
                 RecordReplayEvent("coord-takeover", new
@@ -622,6 +636,7 @@ bool primaryOwnsOperation = true)
     /// only the legacy nav helper. Claims resolve fresh next tick.</summary>
     internal void CancelCoordMovement()
     {
+        _groundPull.Interrupt();
         _navigation?.Cancel();
         if (UsesEncounterCoordination || _coordPipeline?.CurrentEncounterOp != null)
             _coordPipeline?.SuspendEncounter();
@@ -1566,6 +1581,7 @@ bool primaryOwnsOperation = true)
     internal bool PassageAttemptActive => _coordPipeline?.CurrentObjective == FloorObjectiveKind.EnterPassage;
     internal void ResetEngagedTargetProgress()
     {
+        _groundPull.Interrupt();
         _coordRecoveryController = null;
         _ctx.ClearingTargetId = null;
     }

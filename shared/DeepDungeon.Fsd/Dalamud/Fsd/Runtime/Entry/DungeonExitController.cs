@@ -89,6 +89,8 @@ internal sealed class DungeonExitController(bool returnToEntrance, uint entrance
         if (_dispatch.Pending is { } pending)
         {
             if (pending.Scope != scope ||
+                // A recognized result screen can follow the duty confirmation without a zone change.
+                pending.Action == nameof(ExitAction.ConfirmDutyExit) && action == ExitAction.LeaveResult ||
                 pending.Action == nameof(ExitAction.LeaveResult) && action is ExitAction.ConfirmDutyExit or ExitAction.ConfirmRestExit ||
                 ui.Kind == ExitUiKind.None && _dispatch.ResultStillUnconfirmed(now) &&
                 action is ExitAction.RequestDutyExit or ExitAction.ApproachDutyExit or ExitAction.ApproachRestExit)

@@ -262,8 +262,8 @@ public sealed class Plugin : IDalamudPlugin, IDisposable
         _pluginInterface.UiBuilder.Draw -= Draw;
         _commandManager.RemoveHandler(ProductIdentity.Command);
         _windows.RemoveAllWindows();
-        _yAxis.Dispose();
-        _application.Dispose();
+        try { _application.Dispose(); }
+        finally { _yAxis.Dispose(); }
         _communityEvidenceCollector?.Dispose();
         _usageTelemetryCollector?.Dispose();
         _longRunLogCollector?.Dispose();

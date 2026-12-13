@@ -16,7 +16,9 @@ public sealed partial class NavigationSurface : INavSurface, IDisposable
     private readonly Func<float> _movementSpeed;
     private Action<string, object> _record;
     private readonly DirectMovementController _direct = new("navigation");
-    private readonly NavigationPlanner _regionPlanner = new();
+    // Candidate traversal and the provisional approach can run concurrently.
+    // Reset cancels the traversal before its search workspace is reused.
+    private readonly NavigationPlanner _regionPlanner = new() { ScheduleRegion = Task.Run };
     private readonly NavigationFollower _follower = new();
     private readonly NativeNavigationObservation _observation = new();
     private readonly List<Vector3> _displayPath = new();

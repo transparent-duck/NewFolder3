@@ -1,5 +1,4 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Numerics;
@@ -40,16 +39,13 @@ public static class GridAStar
         return true;
     }
 
-    /// <summary>Retains the frontier between frames. Native goal/ground queries
-    /// run on the caller's thread. A time slice never changes Running to failure.</summary>
+    /// <summary>Eight-connected bitmap traversal. A settled node and its
+    /// ancestor chain are immutable until the next Begin.</summary>
     public sealed class Search
     {
         private INavigationGrid? _map;
         private Func<Vector3, bool?>? _goal;
-        private Func<Vector3, bool?>? _fallbackGoal;
         private Func<Vector3, float>? _estimate;
-        private Func<Vector3, Vector3?>? _ground;
-        private Func<Vector3, bool>? _goalBounds;
         private readonly PriorityQueue<int, float> _open = new();
         private readonly List<int> _chain = new();
         private float[] _cost = [];
@@ -59,32 +55,23 @@ public static class GridAStar
         private Vector3 _start;
         private float _cellSize;
         private int _endpoint = -1;
-        private int _fallbackEndpoint = -1;
-        private float _fallbackCost;
-        private bool _fallbackAtStart, _unresolvedFallback;
-        private bool _startChecked, _unresolvedGround, _unresolvedGoal;
+        private bool _startChecked, _unresolvedGoal;
         public GridSearchStatus Status { get; private set; } = GridSearchStatus.Cancelled;
         public int Expanded { get; private set; }
         public string? Failure { get; private set; }
-        public bool UsedFallback { get; private set; }
-
-        internal BitArray CaptureExhaustedCells()
-        {
-            var cells = new BitArray(_state.Length);
-            for (int i = 0; i < _state.Length; ++i)
-                cells[i] = _state[i] == 2;
-            return cells;
-        }
 
         public void Begin(INavigationGrid map, Vector3 start, Func<Vector3, bool?> goal,
-            Func<Vector3, float>? estimate = null, Func<Vector3, Vector3?>? ground = null,
-            Func<Vector3, bool>? goalBounds = null, Func<Vector3, bool?>? fallbackGoal = null)
+            Func<Vector3, float>? estimate = null)
         {
-            _map = map; _start = start; _goal = goal; _estimate = estimate; _ground = ground; _goalBounds = goalBounds;
-            _fallbackGoal = fallbackGoal; _fallbackEndpoint = -1; _fallbackCost = float.PositiveInfinity;
-            _fallbackAtStart = _unresolvedFallback = UsedFallback = false;
-            _open.Clear(); _chain.Clear(); _endpoint = -1; Expanded = 0;
-            _startChecked = _unresolvedGround = _unresolvedGoal = false; Failure = null;
+            BeginTraversal(map, start, estimate);
+            _goal = goal;
+        }
+
+        private void BeginTraversal(INavigationGrid map, Vector3 start, Func<Vector3, float>? estimate)
+        {
+            _map = map; _start = start; _estimate = estimate; _goal = null;
+            _open.Clear(); _endpoint = -1; Expanded = 0;
+            _startChecked = _unresolvedGoal = false; Failure = null;
             var count = checked(map.Width * map.Height);
             if (_state.Length != count)
             { _state = new byte[count]; _parent = new int[count]; _cost = new float[count]; _positions = new Vector3[count]; }
@@ -111,94 +98,121 @@ public static class GridAStar
             if (token.IsCancellationRequested) return End(GridSearchStatus.Cancelled, "cancelled");
             var timeSliced = milliseconds != double.PositiveInfinity;
             var stamp = timeSliced ? Stopwatch.GetTimestamp() : 0;
-            var map = _map!;
             if (!_startChecked)
             {
                 _startChecked = true;
                 var initial = _goal!(_start);
                 if (initial == true) return End(GridSearchStatus.Found, null);
                 _unresolvedGoal |= initial == null;
-                if (_fallbackGoal != null)
-                {
-                    var fallback = _fallbackGoal(_start);
-                    if (fallback == true) { _fallbackAtStart = true; _fallbackCost = 0; }
-                    _unresolvedFallback |= fallback == null;
-                }
             }
             for (int n = 0; n < maximumExpanded && _open.Count != 0; ++n)
             {
                 if (timeSliced && Stopwatch.GetElapsedTime(stamp).TotalMilliseconds >= milliseconds) return Status;
                 if (token.IsCancellationRequested) return End(GridSearchStatus.Cancelled, "cancelled");
-                int current = _open.Dequeue();
-                if (_state[current] == 2) continue;
-                _state[current] = 2; ++Expanded;
-                var point = _positions[current];
-                bool groundKnown = true;
-                if (_ground != null)
-                {
-                    if (_ground(point) is { } projected) point = _positions[current] = projected;
-                    else { groundKnown = false; _unresolvedGround |= _goalBounds?.Invoke(point) ?? true; }
-                }
-                if (groundKnown)
-                {
-                    var goal = _goal!(point);
-                    if (goal == true) { _endpoint = current; return End(GridSearchStatus.Found, null); }
-                    _unresolvedGoal |= goal == null;
-                    // Prefer an inner goal throughout this search. A verified
-                    // outer candidate remains usable if no inner goal is found.
-                    if (_cost[current] < _fallbackCost && _fallbackGoal != null)
-                    {
-                        var fallback = _fallbackGoal(point);
-                        if (fallback == true) { _fallbackEndpoint = current; _fallbackCost = _cost[current]; }
-                        _unresolvedFallback |= fallback == null;
-                    }
-                }
-                int x = current % map.Width, y = current / map.Width;
-                foreach (var (dx, dy) in NavigationGrid.Directions)
-                {
-                    if (!NavigationGrid.Connected(map, x, y, dx, dy)) continue;
-                    int next = (y + dy) * map.Width + x + dx;
-                    if (_state[next] == 2) continue;
-                    var position = map.GridToWorld(x + dx, y + dy); position.Y = point.Y;
-                    if (!map.CanTraverse(point, position)) continue;
-                    float cost = _cost[current] + (dx != 0 && dy != 0 ? 1.4142136f : 1f) * _cellSize;
-                    if (_state[next] != 0 && cost >= _cost[next]) continue;
-                    _cost[next] = cost; _parent[next] = current; _positions[next] = position; _state[next] = 1;
-                    _open.Enqueue(next, cost + Estimate(position));
-                }
+                if (!TryPop(out int current)) break;
+                var goal = _goal!(_positions[current]);
+                if (goal == true) { _endpoint = current; return End(GridSearchStatus.Found, null); }
+                _unresolvedGoal |= goal == null;
+                Expand(current);
             }
             if (_open.Count != 0) return Status;
-            // Unknown observations elsewhere do not invalidate this known,
-            // reachable candidate. They only prevent declaring no route below.
-            if (_fallbackAtStart || _fallbackEndpoint >= 0)
-            {
-                _endpoint = _fallbackAtStart ? -1 : _fallbackEndpoint;
-                UsedFallback = true;
-                return End(GridSearchStatus.Found, null);
-            }
-            return _unresolvedGround || _unresolvedGoal || _unresolvedFallback
+            return _unresolvedGoal
                 ? End(GridSearchStatus.Unavailable, "reachable-position-observation-unavailable")
                 : End(GridSearchStatus.Exhausted, "no-reachable-goal");
         }
 
+        /// <summary>Stream settled positions in A* order (path cost plus estimate).
+        /// Candidates are valid until this search is reused. Their entire path is
+        /// already settled, so a reader can follow it while the frontier advances.</summary>
+        internal IEnumerable<Candidate> Reachable(INavigationGrid map, Vector3 start, Func<Vector3, float> estimate)
+        {
+            BeginTraversal(map, start, estimate);
+            if (Status != GridSearchStatus.Running) yield break;
+            while (TryPop(out int current))
+            {
+                yield return new Candidate(this, current);
+                Expand(current);
+            }
+            End(GridSearchStatus.Exhausted, "no-more-reachable-cells");
+        }
+
+        internal readonly struct Candidate(Search search, int endpoint)
+        {
+            public Vector3 Position => search._positions[endpoint];
+            public float Cost => search._cost[endpoint];
+
+            // Pop the suffix in walking order, starting just past the returned
+            // anchor. A null anchor means the entire path is needed.
+            public Vector3? CopyPathSuffix(Stack<Vector3> path, Func<Vector3, bool> stopAt)
+            {
+                path.Clear();
+                for (int i = endpoint; i >= 0; i = search._parent[i])
+                {
+                    var point = search._positions[i];
+                    if (stopAt(point)) return point;
+                    path.Push(point);
+                }
+                return null;
+            }
+
+            public void CopyPath(List<Vector3> path, Func<Vector3, Vector3> project) =>
+                search.CopyPathTo(endpoint, path, null, project);
+        }
+
+        private bool TryPop(out int current)
+        {
+            while (_open.TryDequeue(out current, out _))
+            {
+                if (_state[current] == 2) continue;
+                _state[current] = 2; ++Expanded;
+                return true;
+            }
+            return false;
+        }
+
+        private void Expand(int current)
+        {
+            var map = _map!;
+            var point = _positions[current];
+            int x = current % map.Width, y = current / map.Width;
+            foreach (var (dx, dy) in NavigationGrid.Directions)
+            {
+                if (!NavigationGrid.Connected(map, x, y, dx, dy)) continue;
+                int next = (y + dy) * map.Width + x + dx;
+                if (_state[next] == 2) continue;
+                float cost = _cost[current] + (dx != 0 && dy != 0 ? 1.4142136f : 1f) * _cellSize;
+                if (_state[next] != 0 && cost >= _cost[next]) continue;
+                var position = map.GridToWorld(x + dx, y + dy); position.Y = point.Y;
+                if (!map.CanTraverse(point, position)) continue;
+                _cost[next] = cost; _parent[next] = current; _positions[next] = position; _state[next] = 1;
+                _open.Enqueue(next, cost + Estimate(position));
+            }
+        }
+
         public void CopyPath(List<Vector3> path, List<Vector3>? rawPath = null)
         {
+            if (Status == GridSearchStatus.Found) CopyPathTo(_endpoint, path, rawPath, null);
+            else { path.Clear(); rawPath?.Clear(); }
+        }
+
+        private void CopyPathTo(int endpoint, List<Vector3> path, List<Vector3>? rawPath, Func<Vector3, Vector3>? project)
+        {
+            Vector3 Position(int i) => project == null ? _positions[i] : project(_positions[i]);
             path.Clear(); rawPath?.Clear();
-            if (Status != GridSearchStatus.Found) return;
             _chain.Clear();
-            for (int i = _endpoint; i >= 0; i = _parent[i]) _chain.Add(i);
+            for (int i = endpoint; i >= 0; i = _parent[i]) _chain.Add(i);
             _chain.Reverse();
             path.Add(_start); rawPath?.Add(_start);
             var anchor = _start;
             for (int i = 0; i < _chain.Count; ++i)
             {
-                var point = _positions[_chain[i]];
+                var point = Position(_chain[i]);
                 rawPath?.Add(point);
                 if (i > 0 && !_map!.CanTraverse(anchor, point))
-                { anchor = _positions[_chain[i - 1]]; path.Add(anchor); }
+                { anchor = Position(_chain[i - 1]); path.Add(anchor); }
             }
-            if (_endpoint >= 0 && Vector3.DistanceSquared(path[^1], _positions[_endpoint]) > 1e-8f)
-                path.Add(_positions[_endpoint]);
+            if (endpoint >= 0 && Vector3.DistanceSquared(path[^1], Position(endpoint)) > 1e-8f)
+                path.Add(Position(endpoint));
         }
 
         private float Estimate(Vector3 point) => Math.Max(0, _estimate?.Invoke(point) ?? 0);

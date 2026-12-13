@@ -15,6 +15,10 @@ public interface INavigationGrid : INavigationTerrain
     bool HasStopClearance(Vector3 position);
 }
 
+/// <summary>Immutable, undirected XZ raster with increasing world X/Z axes.
+/// Its topology and cell queries are safe on a worker for the life of the instance.</summary>
+public interface INavigationBitmap : INavigationGrid { }
+
 /// <summary>A spatial route already found on this terrain; passed unchanged to the follower.</summary>
 public sealed record NavigationPath(INavigationGrid Terrain, Vector3[] Points);
 

@@ -23,9 +23,11 @@ internal sealed class CombatAssistPolicy
     private DateTime _decisionFrame;
     internal string? TargetSource => _decision.Source;
     internal ulong SelectedId { get; private set; }
+    internal Floor.OrthosGroundPull? GroundPull { get; set; }
 
     internal void Suspend()
     {
+        GroundPull?.Interrupt();
         // Release only our last selection; a user's unrelated target is not ours.
         if (SelectedId != 0 && Service.TargetManager.Target?.GameObjectId == SelectedId)
             Service.TargetManager.Target = null;
@@ -55,6 +57,14 @@ internal sealed class CombatAssistPolicy
     // independently selected target when that target is behind a wall.
     private CombatTargetChoice SelectAttack(in CombatTargetRequest request, Vector3 position)
     {
+        if (GroundPull is { } pull)
+        {
+            // Never substitute a nearby target while the player's height is changing.
+            if (pull.Ready && request.Context?.ClearingTargetId == pull.TargetId &&
+                Service.GameObjects.SearchById(pull.TargetId) is IBattleChara { IsDead: false, IsTargetable: true } enemy)
+                return new(enemy, "ground-pull");
+            return new(null, "ground-pull", HoldFire: true);
+        }
         if (!request.BossFloor && request.Context?.ClearingTargetId is { } targetId)
         {
             var selected = Service.GameObjects.SearchById(targetId) as IBattleChara;
@@ -105,12 +115,18 @@ internal sealed class CombatAssistPolicy
         try
         {
             var player = Service.LocalPlayer;
-            if (player == null || player.IsDead) return;
+            if (player == null || player.IsDead)
+            {
+                GroundPull?.Interrupt();
+                return;
+            }
+            if (GroundPull is { OwnsFrame: false }) GroundPull.Interrupt();
             var frame = context.Encounters.Read();
             var now = DateTime.UtcNow;
             var gaze = !isBossFloor ? frame.LocalHazards?.Hints : null;
             if (gaze is { LockedFacing: { } facing } && gaze.FacingExpire >= now)
             {
+                GroundPull?.Interrupt();
                 // A rotation can turn back toward any selected enemy. Keep
                 // navigation's target intact but release the attack channel.
                 var targetBefore = Service.TargetManager.Target;
@@ -155,6 +171,7 @@ internal sealed class CombatAssistPolicy
             }
             if (!allowSelection)
             {
+                GroundPull?.Interrupt();
                 if (context.OrthosPull.Enabled && SelectedId != 0 &&
                     Service.TargetManager.Target is IBattleChara held && held.GameObjectId == SelectedId &&
                     context.OrthosPull.IsHeavy(held.NameId) && !Service.Condition[ConditionFlag.InCombat])

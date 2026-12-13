@@ -35,6 +35,8 @@ public sealed class NavigationPlanner
 {
     private readonly EncounterHintPlanner _timed = new();
     private readonly GridAStar.Search _spatial = new();
+    private NavigationRegionSearch? _regionSearch;
+    public Func<Action, Task>? ScheduleRegion { get; init; }
     private readonly List<Vector3> _path = new(), _rawPath = new();
     private EncounterTerrainGrid? _arenaGrid;
     private LocalNavigationGrid? _localGrid;
@@ -60,6 +62,7 @@ public sealed class NavigationPlanner
 
     public void Reset()
     {
+        _regionSearch?.Synchronize(null);
         _timed.Reset();
         _localGrid = null; _arenaGrid = null;
         ClearRouteState();
@@ -121,6 +124,7 @@ public sealed class NavigationPlanner
         var temporal = encounter?.RequiresTimedPlanning == true;
         var player = new Vector3(q.Position.X, q.PlayerHeight, q.Position.Y);
         bool refreshRegion = q.Region?.ObservePlayer(CurrentTerrain, player, q.Now) == true;
+        _regionSearch?.Synchronize(q.Region);
         if (!temporal && q.Region is { Holding: true })
         {
             _rawPath.Clear();
@@ -167,7 +171,8 @@ public sealed class NavigationPlanner
         }
         if (q.Region is { } region)
         {
-            region.Resolve(CurrentTerrain ?? grid, player, refreshRegion, q.Now, token);
+            _regionSearch ??= new(region, ScheduleRegion);
+            _regionSearch.Resolve(CurrentTerrain ?? grid, player, refreshRegion, q.Now, token);
             var approach = region.Path;
             if (!region.Holding && approach == null && !temporal)
             {

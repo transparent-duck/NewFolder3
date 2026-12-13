@@ -201,6 +201,12 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime
 		}
 	}
 
+	internal void ReleaseCombatTarget(ulong targetId)
+	{
+		lock (_suppressedCombatTargetsLock)
+			_suppressedCombatTargets.Remove(targetId);
+	}
+
 	public bool IsCombatTargetSuppressed(ulong targetId)
 	{
 		if (targetId == 0)

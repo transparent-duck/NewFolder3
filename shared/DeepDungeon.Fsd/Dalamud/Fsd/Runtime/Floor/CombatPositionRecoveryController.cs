@@ -11,7 +11,8 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor;
 /// <summary>Combat policy for a persistent attack goal. Navigation owns the region,
 /// path and hold state. This policy observes damage, requests another stand, or releases a target.</summary>
 internal sealed class CombatPositionRecoveryController(RunContext context, EnemyChaseHelper chase,
-    RunFloorTelemetryTrace? telemetry, CombatActionEvidence actionEvidence, Action<string> setStatus,
+    RunFloorTelemetryTrace? telemetry, CombatActionEvidence actionEvidence, OrthosGroundPull groundPull,
+    Action<string> setStatus,
     Action<string, object> record)
 {
     private ulong _id;
@@ -175,7 +176,11 @@ internal sealed class CombatPositionRecoveryController(RunContext context, Enemy
             var reason = region.Unreachable ? "no-reachable-standing-position"
                 : surface.Failure ?? "combat-position-no-progress";
             if (!EnemyChaseHelper.IsAggroedToPlayer(_entityId))
+            {
+                if (region.Exhaustion is { } exhausted)
+                    groundPull.Remember(id, targetPosition, range, exhausted);
                 return FailTarget(surface, reason, _hp);
+            }
 
             var status = $"已交戰，等待可攻擊站位：{reason}";
             if (BlockedAggroId != id)

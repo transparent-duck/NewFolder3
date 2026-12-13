@@ -2,6 +2,7 @@ using Dalamud.Bindings.ImGui;
 using Dalamud.Hooking;
 using Dalamud.Plugin.Services;
 using DeepDungeon.Fsd.Runtime;
+using DeepDungeon.Fsd.Dalamud;
 using Gameplay.Dalamud.World;
 using FFXIVClientStructs.FFXIV.Application.Network;
 using OmenTools;
@@ -103,8 +104,12 @@ internal sealed unsafe class YAxisAdjustController : IDisposable
                 int opcode = *(ushort*)packet;
                 if ((opcode == UpstreamOpcode.PositionUpdateOpcode || opcode == UpstreamOpcode.PositionUpdateInstanceOpcode) &&
                     _objects.LocalPlayer is { } player)
-                    YAxisPacketAdjustment.TryAdjust(packet, opcode == UpstreamOpcode.PositionUpdateInstanceOpcode,
-                        _configuration.MovementYSubtract, player.Position);
+                {
+                    bool instance = opcode == UpstreamOpcode.PositionUpdateInstanceOpcode;
+                    if (!GroundPullHeight.Suspended || !GroundPullHeight.TryUseGroundPosition(
+                            instance ? ((PositionUpdateInstancePacket*)packet)->Position : ((PositionUpdatePacket*)packet)->Position))
+                        YAxisPacketAdjustment.TryAdjust(packet, instance, _configuration.MovementYSubtract, player.Position);
+                }
             }
         }
         catch (Exception error)
@@ -128,7 +133,7 @@ internal sealed unsafe class YAxisAdjustController : IDisposable
     public void DrawOverlay()
     {
         float offset = _configuration.MovementYSubtract;
-        if (_disposed || !float.IsFinite(offset) || Math.Abs(offset) <= 0.0001f ||
+        if (GroundPullHeight.Suspended || _disposed || !float.IsFinite(offset) || Math.Abs(offset) <= 0.0001f ||
             _objects.LocalPlayer is not { } player)
             return;
 

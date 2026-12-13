@@ -112,6 +112,7 @@ public sealed partial class NavigationSurface
             searchId = s.Id, startedUtc = s.StartedUtc, searchTarget = Position(s.Target),
             elapsedMs = region.Searching ? (double?)(now - s.StartedUtc).TotalMilliseconds : null,
             slices = s.Slices, computeMs = s.ComputeMs, expanded = s.Expanded,
+            workerMs = s.WorkerMs, candidates = s.Candidates, reusedComponent = s.ReusedComponent,
             projections = s.Projections, missingGround = s.MissingGround, status = s.Status.ToString(), s.Failure,
         };
     }

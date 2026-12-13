@@ -43,7 +43,9 @@ internal static unsafe class CombatPositionNavigation
             _yOffsetProvider = null;
     }
 
-    internal static float CurrentYOffset
+    internal static float CurrentYOffset => GroundPullHeight.Suspended ? 0f : ConfiguredYOffset;
+
+    internal static float ConfiguredYOffset
     {
         get
         {
@@ -128,13 +130,16 @@ internal static unsafe class CombatPositionNavigation
         float sightClearance = 0) =>
         CheckAttack(point, target, actionRange, CurrentYOffset, margin, sightClearance);
 
+    internal static bool WithinAttackRange(Vector3 point, Vector3 target, float range, float yOffset, float margin) =>
+        CombatPositionPolicy.WithinRange(point, target, range, 0, margin)
+        && (!HasYOffset(yOffset) || CombatPositionPolicy.WithinRange(point, target, range, yOffset, margin));
+
     internal static CombatAttackCheck CheckAttack(Vector3 point, Vector3 target, float actionRange, float yOffset,
         float margin = 0, float sightClearance = 0)
     {
         bool hasOffset = HasYOffset(yOffset);
-        bool inRange = CombatPositionPolicy.WithinRange(point, target, actionRange, 0, margin)
-            && (!hasOffset || CombatPositionPolicy.WithinRange(point, target, actionRange, yOffset, margin));
-        if (!inRange) return new(false, CombatSight.Unknown, CombatSight.Unknown, default, default, hasOffset);
+        if (!WithinAttackRange(point, target, actionRange, yOffset, margin))
+            return new(false, CombatSight.Unknown, CombatSight.Unknown, default, default, hasOffset);
         var sight = SampleSight(point, target, sightClearance, yOffset);
         return new(true, sight.Normal, sight.Offset, sight.NormalHit, sight.OffsetHit, hasOffset);
     }
@@ -161,7 +166,7 @@ internal static unsafe class CombatPositionNavigation
     /// finite/horizontal/vertical checks, then require the projected
     /// bitmap cell to be free.</summary>
     public static Vector3? BitmapGroundPoint(INavigationGrid map, Vector3 seed,
-        float horizontalExtent = 0.4f, float verticalExtent = 1.6f)
+        float horizontalExtent = NavigationRegionGoal.GroundProjectionTolerance, float verticalExtent = 1.6f)
     {
         var origin = seed + new Vector3(0, verticalExtent, 0);
         if (!TryRaycastGround(origin, verticalExtent * 2f, out var p))

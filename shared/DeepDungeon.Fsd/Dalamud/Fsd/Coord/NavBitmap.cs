@@ -9,7 +9,7 @@ using FFXIVClientStructs.FFXIV.Client.Game.InstanceContent;
 namespace DeepDungeon.Fsd.Dalamud.Coord;
 
 /// <summary>vnavmesh terrain with the doors closed by the current floor layout.</summary>
-internal sealed class NavBitmap : INavigationGrid
+internal sealed class NavBitmap : INavigationBitmap
 {
     private readonly byte[] _blocked;
     private readonly Func<int, int, bool> _cellFree;
