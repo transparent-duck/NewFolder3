@@ -182,7 +182,7 @@ internal sealed class CommunityUsageTelemetryCollector : IRunTelemetryObserver, 
     private readonly object _stateLock = new();
     private readonly Task _worker;
 
-    private bool _runActive;
+    private string? _runScenarioKey;
     private bool _stopping;
     private int _consecutiveUploadFailures;
 
@@ -231,18 +231,17 @@ internal sealed class CommunityUsageTelemetryCollector : IRunTelemetryObserver, 
         {
             if (_stopping)
                 return;
-            runStarted = !_runActive && isRunActive;
-            _runActive = isRunActive;
+            runStarted = _runScenarioKey == null && isRunActive;
+            _runScenarioKey = isRunActive ? scenarioKey : null;
         }
 
-        if (!runStarted)
+        if (!runStarted || scenarioKey == null)
             return;
-        if (scenarioKey is null ||
-            !DetailedMapScenarioCatalog.TryGetByKey(scenarioKey, out _))
+        if (!DetailedMapScenarioCatalog.TryGetByKey(scenarioKey, out _))
         {
             _log.Error(
                 "Usage telemetry run start ignored because scenario key {ScenarioKey} is invalid.",
-                scenarioKey ?? "<null>");
+                scenarioKey);
             return;
         }
 
@@ -272,6 +271,11 @@ internal sealed class CommunityUsageTelemetryCollector : IRunTelemetryObserver, 
             return;
         }
 
+        lock (_stateLock)
+        {
+            if (_runScenarioKey != scenarioKey)
+                return;
+        }
         QueueEvent(CommunityUsageEventTypes.FsdCompleted, scenarioKey);
     }
 
@@ -549,20 +553,9 @@ internal sealed class CommunityUsageTelemetryCollector : IRunTelemetryObserver, 
         in RunFloorTerminalTelemetry observation,
         out string? scenarioKey)
     {
-        scenarioKey = null;
-        if (observation.DungeonId != DetailedMapEvidenceContract.PilgrimsTraverseDungeonId)
-            return false;
-        if (observation.FloorsetStart == 21 && observation.Floor == 29)
-        {
-            scenarioKey = DetailedMapEvidenceContract.PilgrimsTraverse21To30ScenarioKey;
-            return true;
-        }
-        if (observation.FloorsetStart == 31 && observation.Floor == 39)
-        {
-            scenarioKey = DetailedMapScenarioCatalog.PilgrimsTraverse31To40.Key;
-            return true;
-        }
-        return false;
+        var scenario = DetailedMapScenarioCatalog.Find(observation.DungeonId, observation.FloorsetStart);
+        scenarioKey = scenario?.LastCoveredFloor == observation.Floor ? scenario.Key : null;
+        return scenarioKey != null;
     }
 
     private static bool IsLowerHex(string value, int expectedLength)
@@ -584,7 +577,7 @@ internal sealed class CommunityUsageTelemetryCollector : IRunTelemetryObserver, 
             if (_stopping)
                 return;
             _stopping = true;
-            _runActive = false;
+            _runScenarioKey = null;
         }
         _observations.Writer.TryComplete();
         try

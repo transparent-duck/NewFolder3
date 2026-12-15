@@ -170,10 +170,7 @@ namespace DeepDungeon.Fsd.Dalamud
             }
             if (_configuration.Farming.DungeonId is not (1 or 2 or 3 or 4))
                 _configuration.Farming.DungeonId = 4;
-            int index = _configuration.Farming.DungeonId == 4
-                ? Math.Clamp(_configuration.NecromancerFsdScenarioIndex, 0, 1)
-                : 1;
-            return index;
+            return Math.Clamp(_configuration.NecromancerFsdScenarioIndex, 0, 1);
         }
 
         private void OnTerritoryChanged(uint territoryId)

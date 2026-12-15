@@ -183,14 +183,6 @@ internal sealed class DetailedMapCatalogManager : IDisposable
 
     internal bool HasOnlineCatalogService => _catalogBaseUri != null;
 
-    internal static string? GetScenarioKey(int scenarioIndex) =>
-        scenarioIndex switch
-        {
-            0 or 2 => DetailedMapScenarioCatalog.PilgrimsTraverse21To30.Key,
-            1 => DetailedMapScenarioCatalog.PilgrimsTraverse31To40.Key,
-            _ => null
-        };
-
     internal DetailedMapCatalog? CurrentCatalog => _currentCatalog;
     internal DetailedMapCatalog? PresentationCatalog =>
         SelectPresentationCatalog(_activeRun, _currentCatalog);

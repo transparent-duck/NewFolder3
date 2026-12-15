@@ -2,6 +2,7 @@ using Dalamud.Game.Command;
 using Dalamud.Interface.Windowing;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
+using DeepDungeon.Fsd.Core;
 using DeepDungeon.Fsd.Dalamud;
 using DeepDungeon.Fsd.Dalamud.Runtime;
 using FFXIVClientStructs.Expansion;
@@ -232,15 +233,20 @@ public sealed class Plugin : IDalamudPlugin, IDisposable
     {
         _application.Update(framework);
         _yAxis.Update(_application.CurrentDeepDungeonState);
+        var settings = _configuration.Fsd;
+        string? scenarioKey = settings.Farming.DungeonId switch
+        {
+            3 when settings.Farming.EffectiveMode() == FarmingMode.Hoard =>
+                DetailedMapScenarioCatalog.EurekaOrthos21To30.Key,
+            4 => CommunityUsageTelemetryScenarios.MapScenarioIndex(settings.NecromancerFsdScenarioIndex),
+            _ => null
+        };
+        bool detailedMap = settings.UseDetailedMap && scenarioKey != null &&
+            (settings.Farming.DungeonId != 3 || settings.Farming.GetPreferences(settings).BandedEnabled == true);
         _communityEvidenceCollector?.ObserveRunState(
-            _application.IsRunActive,
-            _configuration.Fsd.UseDetailedMap,
-            _application.ActiveDetailedMapReleaseId);
+            _application.IsRunActive, detailedMap, _application.ActiveDetailedMapReleaseId);
         _usageTelemetryCollector?.ObserveRunState(
-            _application.IsRunActive,
-            _configuration.Fsd.UseDetailedMap,
-            CommunityUsageTelemetryScenarios.MapScenarioIndex(
-                _configuration.Fsd.NecromancerFsdScenarioIndex));
+            _application.IsRunActive, detailedMap, scenarioKey);
     }
 
     private void OnCommand(string command, string arguments)

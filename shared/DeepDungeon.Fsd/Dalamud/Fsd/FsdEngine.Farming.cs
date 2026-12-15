@@ -12,18 +12,20 @@ internal partial class FsdEngine
     private static readonly string[] FarmingModeLabels =
         ["挖寶藏", "強化／陶片", "寶藏發現成就", "死靈術士"];
     private static readonly string[] HoardFloorsetLabels = ["21–30 層", "31–40 層"];
+    private static readonly string[] OrthosModeLabels = [FarmingModeLabels[0], FarmingModeLabels[3]];
     private static readonly string[] OrthosStartLabels = ["第 1 層", "第 21 層"];
     private static readonly string[] FarmingDungeonLabels = ["朝聖交錯路", "死者宮殿", "天之御柱", "正統優雷卡 beta"];
 
-    private bool IsFixedFloorsetHoard => _configuration.Farming.DungeonId == 4 &&
-        _fsfScenarioIndex is 0 or 1 &&
-        _configuration.Farming.Mode == FarmingMode.Hoard &&
+    private bool IsFixedFloorsetHoard => _configuration.Farming.EffectiveMode() == FarmingMode.Hoard &&
         _configuration.Farming.GetPreferences(_configuration).BandedEnabled == true;
 
-    private string? GetSelectedDetailedMapScenarioKey() =>
-        IsFixedFloorsetHoard
-            ? DetailedMapCatalogManager.GetScenarioKey(_fsfScenarioIndex)
+    private string? GetSelectedDetailedMapScenarioKey()
+    {
+        var settings = _configuration.Farming;
+        return IsFixedFloorsetHoard
+            ? DetailedMapScenarioCatalog.Find(settings.DungeonId, settings.HoardStartFloor(_fsfScenarioIndex))?.Key
             : null;
+    }
 
     private void DrawFarmingSelection(bool running)
     {
@@ -46,31 +48,34 @@ internal partial class FsdEngine
                 3 => 3u,
                 _ => 4u
             };
-            if (settings.DungeonId != 4)
-            {
-                _fsfScenarioIndex = 1;
-                _configuration.NecromancerFsdScenarioIndex = 1;
-            }
             _configuration.Save();
             _farmingError = null;
         }
         ImGui.EndDisabled();
 
         bool pt = settings.DungeonId == 4;
-        var effectiveMode = pt ? settings.Mode : FarmingMode.DeepProgression;
-        int mode = (int)effectiveMode;
-        ImGui.BeginDisabled(running || !pt);
+        var effectiveMode = settings.EffectiveMode();
+        bool orthos = settings.DungeonId == 3;
+        var labels = orthos ? OrthosModeLabels : FarmingModeLabels;
+        int mode = orthos && effectiveMode == FarmingMode.DeepProgression ? 1 : (int)effectiveMode;
+        ImGui.BeginDisabled(running || !(pt || orthos));
         ImGui.SetNextItemWidth(260);
-        if (ImGui.Combo("模式##fsdMode", ref mode, FarmingModeLabels, FarmingModeLabels.Length) && pt)
+        if (ImGui.Combo("模式##fsdMode", ref mode, labels, labels.Length))
         {
-            settings.Mode = (FarmingMode)mode;
+            if (orthos)
+                settings.OrthosMode = mode == 0 ? FarmingMode.Hoard : FarmingMode.DeepProgression;
+            else
+                settings.Mode = (FarmingMode)mode;
+            effectiveMode = settings.EffectiveMode();
             _configuration.Save();
             _farmingError = null;
         }
         ImGui.EndDisabled();
 
         ImGui.BeginDisabled(running);
-        if (effectiveMode == FarmingMode.Hoard)
+        if (effectiveMode == FarmingMode.Hoard && orthos)
+            ImGui.TextDisabled("起始層段 21–30 層");
+        else if (effectiveMode == FarmingMode.Hoard)
         {
             int floor = _fsfScenarioIndex;
             ImGui.SetNextItemWidth(180);
@@ -103,8 +108,7 @@ internal partial class FsdEngine
         ImGui.Text("FSD 選項");
         ImGui.Indent();
         bool running = _ddHost?.FsdActive == true;
-        bool pt = _configuration.Farming.DungeonId == 4;
-        var mode = pt ? _configuration.Farming.Mode : FarmingMode.DeepProgression;
+        var mode = _configuration.Farming.EffectiveMode();
         var preferences = _configuration.Farming.GetPreferences(_configuration, mode);
         var options = running ? _ddHost?.RunOptionsProvider?.Current : null;
         bool hoard = options?.BandedEnabled ?? (preferences.BandedEnabled == true);
@@ -228,14 +232,13 @@ internal partial class FsdEngine
         }
         var settings = _configuration.Farming;
         uint dungeonId = settings.DungeonId is 1 or 2 or 3 ? settings.DungeonId : 4u;
-        bool pt = dungeonId == 4;
         if (request.Scenario == FsdStartScenario.ControlledSurvey)
             return new FsdControlResult(false, "妖宮受控採集已移除。");
-        var effectiveMode = pt ? settings.Mode : FarmingMode.DeepProgression;
+        var effectiveMode = settings.EffectiveMode();
         var p = settings.GetPreferences(_configuration, effectiveMode);
         bool prepared = effectiveMode is FarmingMode.Aetherpool or FarmingMode.HoardDiscovery;
-        int startFloor = effectiveMode == FarmingMode.DeepProgression ? 1 : _fsfScenarioIndex == 0 ? 21 : 31;
-        if (dungeonId == 3) startFloor = settings.OrthosStartFloor;
+        int startFloor = effectiveMode == FarmingMode.Hoard ? settings.HoardStartFloor(_fsfScenarioIndex)
+            : dungeonId == 3 ? settings.OrthosStartFloor : 1;
         var farming = new FsdFarmingRequest(effectiveMode, prepared ? SaveUse.Prepared : SaveUse.Create,
             startFloor, p.Cycles, p.Infinite,
             new FarmingTargets(p.BandedEnabled == true, p.OpenGold, p.OpenSilver, p.OpenBronze),
@@ -301,9 +304,8 @@ internal partial class FsdEngine
             return false;
         }
         var session = new FarmingSession(plan, resumeSlot ?? -1);
-        string? key = plan!.ShowsDetailedMap ? startFloor == 21
-            ? DetailedMapScenarioCatalog.PilgrimsTraverse21To30.Key
-            : DetailedMapScenarioCatalog.PilgrimsTraverse31To40.Key : null;
+        string? key = plan.ShowsDetailedMap
+            ? DetailedMapScenarioCatalog.Find(plan.DungeonId, plan.StartFloor)?.Key : null;
         bool started = TryStartOutsideDutyFsd(() => new FarmingScenario(session), cycles, infinite, key, out error);
         if (started)
         {
@@ -311,8 +313,13 @@ internal partial class FsdEngine
             _configuration.Farming.DungeonId = dungeonId;
             if (dungeonId == 4)
                 _configuration.Farming.Mode = mode;
-            _fsfScenarioIndex = dungeonId == 4 && mode == FarmingMode.Hoard && startFloor == 21 ? 0 : 1;
-            _configuration.NecromancerFsdScenarioIndex = _fsfScenarioIndex;
+            else if (dungeonId == 3)
+                _configuration.Farming.OrthosMode = mode;
+            if (dungeonId == 4 && mode == FarmingMode.Hoard)
+            {
+                _fsfScenarioIndex = startFloor == 21 ? 0 : 1;
+                _configuration.NecromancerFsdScenarioIndex = _fsfScenarioIndex;
+            }
             var p = _configuration.Farming.GetPreferences(_configuration, mode);
             p.BandedEnabled = hoard; p.OpenGold = gold; p.OpenSilver = silver; p.OpenBronze = bronze;
             p.ContinueOnFailure = plan.ContinueOnFailure; p.Cycles = cycles; p.Infinite = infinite;

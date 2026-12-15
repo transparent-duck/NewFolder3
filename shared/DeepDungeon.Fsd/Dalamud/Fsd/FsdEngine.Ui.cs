@@ -449,8 +449,7 @@ namespace DeepDungeon.Fsd.Dalamud
 			if (!IsFixedFloorsetHoard)
 				return;
 
-			string? scenarioKey =
-				DetailedMapCatalogManager.GetScenarioKey(_fsfScenarioIndex);
+			string? scenarioKey = GetSelectedDetailedMapScenarioKey();
 			bool supported = scenarioKey != null;
 			bool serviceConfigured = _detailedMapHostOptions.HasOnlineCatalogService;
 			bool enabled = supported && serviceConfigured && _configuration.UseDetailedMap;

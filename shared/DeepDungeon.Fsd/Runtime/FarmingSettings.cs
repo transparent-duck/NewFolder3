@@ -6,12 +6,22 @@ public sealed class FarmingSettings
 {
     public uint DungeonId { get; set; } = 4;
     public int OrthosStartFloor { get; set; } = 1;
+    public FarmingMode OrthosMode { get; set; } = FarmingMode.DeepProgression;
     public FarmingMode Mode { get; set; }
     public Dictionary<string, FarmingPreferences> Preferences { get; set; } = new();
 
+    public FarmingMode EffectiveMode() => DungeonId switch
+    {
+        4 => Mode,
+        3 when OrthosMode == FarmingMode.Hoard => FarmingMode.Hoard,
+        _ => FarmingMode.DeepProgression
+    };
+
+    public int HoardStartFloor(int ptIndex) => DungeonId == 3 || ptIndex == 0 ? 21 : 31;
+
     public FarmingPreferences GetPreferences(FsdSettings legacy, FarmingMode? modeOverride = null)
     {
-        var mode = modeOverride ?? Mode;
+        var mode = modeOverride ?? EffectiveMode();
         string key = mode switch
         {
             FarmingMode.Hoard => "Hoard:Create",

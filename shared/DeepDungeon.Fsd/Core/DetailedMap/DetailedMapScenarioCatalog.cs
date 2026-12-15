@@ -49,13 +49,32 @@ public static class DetailedMapScenarioCatalog
             FirstCoveredFloor: 31,
             LastCoveredFloor: 39);
 
-    private static readonly IReadOnlyList<DetailedMapScenarioDefinition> All =
+    public static readonly DetailedMapScenarioDefinition EurekaOrthos21To30 =
+        new(
+            "eo-21-30",
+            "Eureka Orthos 21-30",
+            DungeonId: 3,
+            TerritoryId: 1101,
+            FloorSetStart: 21,
+            FirstCoveredFloor: 21,
+            LastCoveredFloor: 29);
+
+    private static readonly DetailedMapScenarioDefinition[] All =
     [
         PilgrimsTraverse21To30,
-        PilgrimsTraverse31To40
+        PilgrimsTraverse31To40,
+        EurekaOrthos21To30
     ];
 
     public static IReadOnlyList<DetailedMapScenarioDefinition> Definitions => All;
+
+    public static DetailedMapScenarioDefinition? Find(uint dungeonId, int floorSetStart)
+    {
+        foreach (var scenario in All)
+            if (scenario.DungeonId == dungeonId && scenario.FloorSetStart == floorSetStart)
+                return scenario;
+        return null;
+    }
 
     public static bool TryGetByKey(
         string? key,
