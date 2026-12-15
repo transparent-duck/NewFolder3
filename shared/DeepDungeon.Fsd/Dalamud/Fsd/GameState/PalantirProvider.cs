@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using DeepDungeon.Fsd.Core;
 using DeepDungeon.Fsd.Dalamud.Map;
 using FFXIVClientStructs.FFXIV.Client.Game.InstanceContent;
 
@@ -8,7 +9,7 @@ namespace DeepDungeon.Fsd.Dalamud.GameState
 {
 	/// <summary>
 	/// Provides Palantir marker data for the current territory.
-	/// Wraps the static PalantirData methods.
+	/// Unranked searches also include the signed candidate universe pinned to this run.
 	/// </summary>
 	public sealed class PalantirProvider
 	{
@@ -17,32 +18,58 @@ namespace DeepDungeon.Fsd.Dalamud.GameState
 
 		private byte _cachedFloor = 255;
 		private FloorMapKey? _cachedKey;
-		private readonly Dictionary<int, List<Vector3>> _trapsByRoom = new();
+		private DetailedMapCatalog? _cachedCatalog;
+		private readonly Dictionary<int, List<Vector3>> _positionsByRoom = new();
 
 		public unsafe IReadOnlyList<Vector3> GetTrapPositionsForRoom(InstanceContentDeepDungeon* dd, int roomIndex)
 		{
 			EnsureRoomIndex(dd);
-			return _trapsByRoom.TryGetValue(roomIndex, out var positions) ? positions : Array.Empty<Vector3>();
+			return _positionsByRoom.TryGetValue(roomIndex, out var positions) ? positions : Array.Empty<Vector3>();
 		}
 
-		public unsafe IReadOnlyList<Vector3> GetCandidatePositionsForRoom(InstanceContentDeepDungeon* dd, int roomIndex)
+		public unsafe IReadOnlyList<Vector3> GetCandidatePositionsForRoom(
+			InstanceContentDeepDungeon* dd, int roomIndex, DetailedMapCatalog? catalog = null)
 		{
-			EnsureRoomIndex(dd);
-			return _trapsByRoom.TryGetValue(roomIndex, out var positions) ? positions : Array.Empty<Vector3>();
+			EnsureRoomIndex(dd, catalog);
+			return _positionsByRoom.TryGetValue(roomIndex, out var positions) ? positions : Array.Empty<Vector3>();
 		}
 
-		private unsafe void EnsureRoomIndex(InstanceContentDeepDungeon* dd)
+		private unsafe void EnsureRoomIndex(InstanceContentDeepDungeon* dd, DetailedMapCatalog? catalog = null)
 		{
 			var key = dd == null ? null : FloorMapKey.For(dd);
-			if (key.HasValue && _cachedKey == key && _cachedFloor == dd->Floor)
+			if (key.HasValue && _cachedKey == key && _cachedFloor == dd->Floor && ReferenceEquals(catalog, _cachedCatalog))
 				return;
-			_trapsByRoom.Clear();
+			_positionsByRoom.Clear();
 			_cachedKey = null;
-			if (key is not { } layout || FloorMap.Get(layout, dd->Floor) is not { } map)
+			_cachedCatalog = null;
+			if (key is not { } layout)
 				return;
-			IndexPositions(map.Centers, PalantirData.GetCandidatePositionsCurrentTerritory(), _trapsByRoom);
+			if (catalog != null && catalog.TerritoryId == layout.Territory && catalog.TryGetFloorIndex(dd->Floor, out _))
+				IndexCatalog(catalog, layout.Layout, _positionsByRoom);
+			if (FloorMap.Get(layout, dd->Floor) is not { } map)
+				return;
+			IndexPositions(map.Centers, PalantirData.GetCandidatePositionsCurrentTerritory(), _positionsByRoom);
+			_cachedCatalog = catalog;
 			_cachedFloor = dd->Floor;
 			_cachedKey = layout;
+		}
+
+		// The first signed release already contains the full set of coordinates.
+		// Missing observations only prevent ranking, not traversal.
+		private static void IndexCatalog(DetailedMapCatalog catalog, int layout, Dictionary<int, List<Vector3>> target)
+		{
+			foreach (var room in catalog.Rooms)
+			{
+				if (room.LayoutIndex != layout)
+					continue;
+				var points = new List<Vector3>(room.Candidates.Length);
+				foreach (var candidate in room.Candidates)
+				{
+					var p = candidate.Position;
+					points.Add(new Vector3(p.X, p.Y, p.Z));
+				}
+				target.Add(room.RoomIndex, points);
+			}
 		}
 
 		private static void IndexPositions(Vector3?[] centers, IReadOnlyList<Vector3> positions, Dictionary<int, List<Vector3>> target)

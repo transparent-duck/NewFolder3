@@ -212,15 +212,12 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 			if (baseId >= 2007182 && baseId <= 2007185)
 				return true;
 
-			// Dungeon-unique transformation trap indicators. Do not treat the
-			// hoard indicator (2007542) as a trap. EO (dungeon 3) has no
-			// live-captured unique transformation ID yet — do not guess.
+			// Dungeon-specific Sight indicators. The hoard indicator (2007542) is separate.
 			return dungeonId switch
 			{
 				1 => baseId == 2007186, // Palace of the Dead
 				2 => baseId == 2009504, // Heaven on High
-				// Eureka Orthos: unique transformation ID unknown until live capture.
-				3 => false,
+				3 => baseId == 2013284, // Orthos F27 ARR: spawned with 2007182 after Sight (6260).
 				4 => baseId == 2014939, // Pilgrim's Traverse
 				_ => false
 			};

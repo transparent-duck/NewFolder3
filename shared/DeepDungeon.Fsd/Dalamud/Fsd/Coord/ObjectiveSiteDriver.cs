@@ -547,7 +547,7 @@ internal sealed class ObjectiveSiteDriver : IDisposable
                         }
                     }
                     if (!added)
-                        foreach (var p in _palantir.GetCandidatePositionsForRoom(dd, room))
+                        foreach (var p in _palantir.GetCandidatePositionsForRoom(dd, room, _map?.Catalog))
                             candidates.Add((room,
                                 fk.GetProbeKey(room, new RawWorldPosition(p.X, p.Y, p.Z)),
                                 p, 0f));
