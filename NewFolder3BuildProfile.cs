@@ -61,15 +61,11 @@ internal static partial class NewFolder3BuildProfile
         return new NewFolder3AllowAllAccessGate();
     }
 
-    internal static DetailedMapHostOptions CreateDetailedMapHostOptions()
-    {
-        NewFolder3BuildCapabilities capabilities = Capabilities;
-        return new DetailedMapHostOptions(
-            capabilities.DetailedMapCatalogEndpoint,
-            contributesAnonymousEvidence: capabilities.ContributesAnonymousEvidence,
-            deleteCatalogsWhenDisabled: capabilities.DeleteCatalogsWhenDisabled,
-            supportsControlledPtSurvey: capabilities.SupportsControlledPtSurvey);
-    }
+    internal static DetailedMapHostOptions CreateDetailedMapHostOptions(Action? drawUnavailable = null)
+        => new(null, contributesAnonymousEvidence: false, deleteCatalogsWhenDisabled: false)
+        {
+            DrawUnavailableSettings = drawUnavailable
+        };
 
     /// <summary>
     /// Optional official overlay hook. Implemented only by staged

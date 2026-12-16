@@ -50,6 +50,8 @@ public sealed class DetailedMapHostOptions
     /// </summary>
     public Uri? CatalogBaseUri { get; }
 
+    public Action? DrawUnavailableSettings { get; init; }
+
     public bool HasOnlineCatalogService => CatalogBaseUri != null;
 
     public bool ContributesAnonymousEvidence { get; }

@@ -36,7 +36,8 @@ public sealed class Plugin : IDalamudPlugin, IDisposable
         IPluginLog pluginLog,
         IObjectTable objectTable,
         IPartyList partyList,
-        ISigScanner sigScanner)
+        ISigScanner sigScanner,
+        ITextureProvider textures)
     {
         _pluginInterface = pluginInterface ?? throw new ArgumentNullException(nameof(pluginInterface));
         _commandManager = commandManager ?? throw new ArgumentNullException(nameof(commandManager));
@@ -74,6 +75,13 @@ public sealed class Plugin : IDalamudPlugin, IDisposable
             _configuration =
                 pluginInterface.GetPluginConfig() as Configuration ?? new Configuration();
             _configuration.Initialize(pluginInterface);
+            if (_configuration.Fsd.UseDetailedMap)
+            {
+                // Keep the previous opt-in while retiring downloads and local map use.
+                _configuration.UploadMapEvidence = true;
+                _configuration.Fsd.UseDetailedMap = false;
+                _configuration.Save(_configuration.Fsd);
+            }
             DeleteLegacyRejectedUploads(pluginInterface.GetPluginConfigDirectory(), pluginLog);
             _accessGate = NewFolder3BuildProfile.CreateAccessGate(pluginInterface, pluginLog);
             string hostVersion = typeof(Plugin).Assembly.GetName().Version?.ToString()
@@ -142,7 +150,7 @@ public sealed class Plugin : IDalamudPlugin, IDisposable
                 _configuration,
                 ProductIdentity.HostIdentity,
                 hostVersion,
-                NewFolder3BuildProfile.CreateDetailedMapHostOptions(),
+                NewFolder3BuildProfile.CreateDetailedMapHostOptions(new MapNotice(_configuration, textures).Draw),
                 playerYOffsetProvider: () => yAxisController.ActualYOffset,
                 floorEvidenceObserver: _communityEvidenceCollector,
                 runTelemetryObserver: runTelemetryObserver,
@@ -241,12 +249,12 @@ public sealed class Plugin : IDalamudPlugin, IDisposable
             4 => CommunityUsageTelemetryScenarios.MapScenarioIndex(settings.NecromancerFsdScenarioIndex),
             _ => null
         };
-        bool detailedMap = settings.UseDetailedMap && scenarioKey != null &&
+        bool uploadEvidence = _configuration.UploadMapEvidence && scenarioKey != null &&
             (settings.Farming.DungeonId != 3 || settings.Farming.GetPreferences(settings).BandedEnabled == true);
         _communityEvidenceCollector?.ObserveRunState(
-            _application.IsRunActive, detailedMap, _application.ActiveDetailedMapReleaseId);
+            _application.IsRunActive, uploadEvidence, null);
         _usageTelemetryCollector?.ObserveRunState(
-            _application.IsRunActive, detailedMap, scenarioKey);
+            _application.IsRunActive, false, scenarioKey);
     }
 
     private void OnCommand(string command, string arguments)

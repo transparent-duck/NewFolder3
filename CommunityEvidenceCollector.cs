@@ -65,7 +65,7 @@ internal sealed class CommunityEvidenceCollector : IFloorEvidenceObserver, IDisp
 
     public void ObserveRunState(
         bool isRunActive,
-        bool detailedMapEnabled,
+        bool uploadEvidence,
         string? catalogReleaseUsed)
     {
         lock (_runStateLock)
@@ -75,8 +75,8 @@ internal sealed class CommunityEvidenceCollector : IFloorEvidenceObserver, IDisp
 
             if (!_runActive && isRunActive)
             {
-                _captureCurrentRun = detailedMapEnabled;
-                _catalogReleaseForCurrentRun = detailedMapEnabled
+                _captureCurrentRun = uploadEvidence;
+                _catalogReleaseForCurrentRun = uploadEvidence
                     ? catalogReleaseUsed
                     : null;
             }

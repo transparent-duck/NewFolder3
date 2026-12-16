@@ -12,6 +12,7 @@ public sealed class Configuration : IPluginConfiguration, IFsdSettingsStore
     private IDalamudPluginInterface? _pluginInterface;
 
     public int Version { get; set; } = 1;
+    public bool UploadMapEvidence { get; set; }
     public FsdSettings Fsd { get; set; } = new();
     public float MovementYSubtract { get; set; }
     public bool AutoYAxisAdjustment { get; set; }

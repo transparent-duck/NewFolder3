@@ -183,6 +183,11 @@ namespace DeepDungeon.Fsd.Dalamud
 			string? scenarioKey = GetSelectedDetailedMapScenarioKey();
 			bool supported = scenarioKey != null;
 			bool serviceConfigured = _detailedMapHostOptions.HasOnlineCatalogService;
+			if (!serviceConfigured && _detailedMapHostOptions.DrawUnavailableSettings is { } drawUnavailable)
+			{
+				drawUnavailable();
+				return;
+			}
 			bool enabled = supported && serviceConfigured && _configuration.UseDetailedMap;
 			DetailedMapCatalogStatusSnapshot? status =
 				supported && serviceConfigured && _configuration.UseDetailedMap
