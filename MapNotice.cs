@@ -5,7 +5,7 @@ using Dalamud.Plugin.Services;
 
 namespace NewFolder3;
 
-internal sealed class MapNotice(Configuration configuration, ITextureProvider textures)
+internal sealed class MapNotice(ITextureProvider textures)
 {
     private ISharedImmediateTexture? _image;
 
@@ -21,16 +21,6 @@ internal sealed class MapNotice(Configuration configuration, ITextureProvider te
         ImGui.TextColored(new Vector4(1f, 0.32f, 0.32f, 1f), "使用詳細地圖  (?)");
         if (hovered || ImGui.IsItemHovered())
             DrawTooltip();
-
-        if (NewFolder3BuildProfile.Capabilities.CommunityEvidenceEndpoint == null)
-            return;
-
-        bool upload = configuration.UploadMapEvidence;
-        if (ImGui.Checkbox("上傳匿名探索資料（下次開始時生效）##mapEvidence", ref upload))
-        {
-            configuration.UploadMapEvidence = upload;
-            configuration.Save(configuration.Fsd);
-        }
     }
 
     private void DrawTooltip()
