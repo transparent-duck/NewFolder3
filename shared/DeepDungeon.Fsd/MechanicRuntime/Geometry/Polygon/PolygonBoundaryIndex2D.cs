@@ -1,7 +1,7 @@
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 
-namespace DeepDungeon.MechanicGeometry;
+namespace PreEcho.Geometry;
 
 public enum PolygonShapeRelation : byte
 {

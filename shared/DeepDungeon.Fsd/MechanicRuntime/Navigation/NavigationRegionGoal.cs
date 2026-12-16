@@ -1,8 +1,8 @@
 using System.Collections;
 using System.Numerics;
-using DeepDungeon.MechanicGeometry;
+using PreEcho.Geometry;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 /// <summary>The cells examined by a completed search that found no valid stand.</summary>
 public sealed class NavigationRegionExhaustion
@@ -50,6 +50,7 @@ public sealed class NavigationRegionGoal(
     internal float Approach { get; private set; }
     internal float Hold { get; private set; }
     internal float SightOffset { get; private set; }
+    internal bool TrackMovingTarget { get; init; }
     internal bool UsingFallback { get; private set; }
     internal Vector3 PathTarget { get; private set; }
     private float CurrentRange => Holding || UsingFallback ? Hold : Approach;
@@ -57,6 +58,8 @@ public sealed class NavigationRegionGoal(
     public Vector3 Target { get; private set; }
     public bool Holding { get; private set; }
     public bool Searching { get; internal set; }
+    public NavigationRegionExhaustion? ApplicableExhaustion(INavigationGrid? map, Vector3 player) =>
+        Exhaustion is { } proof && proof.AppliesTo(map, player, Target, SightOffset) ? proof : null;
     public bool Unreachable => Exhaustion != null;
     public NavigationRegionExhaustion? Exhaustion { get; internal set; }
     public NavigationPath? Path { get; private set; }
@@ -121,7 +124,8 @@ public sealed class NavigationRegionGoal(
         Invalidate();
     }
 
-    internal void Invalidate()
+    /// <summary>Release movement, retaining rejected stands until the observed geometry changes.</summary>
+    public void Invalidate()
     {
         ClearRoute();
         Holding = false;

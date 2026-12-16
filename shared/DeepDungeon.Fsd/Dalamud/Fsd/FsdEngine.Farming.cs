@@ -3,12 +3,63 @@ using DeepDungeon.Fsd.Core;
 using DeepDungeon.Fsd.Dalamud.GameState;
 using DeepDungeon.Fsd.Dalamud.Runtime;
 using DeepDungeon.Fsd.Dalamud.Runtime.Scenarios;
+using DeepDungeon.Fsd.Dalamud.Runtime.Entry;
 
 namespace DeepDungeon.Fsd.Dalamud;
 
 internal partial class FsdEngine
 {
     private string? _farmingError;
+    private int _startSource;
+    private static readonly string[] StartSources = ["新建存檔", "繼續存檔 1", "繼續存檔 2"];
+
+    internal FsdControlResult SetBoundaryStop(bool enabled)
+    {
+        if (_ddHost?.ActiveFarming is not { CanStopAfterSet: true } scenario)
+            return new(false, "目前沒有可變更停止時機的攻略。");
+        scenario.StopAfterSet = enabled;
+        return new(true, Snapshot: new { stopAfterSet = enabled, setEnd = scenario.SetEnd });
+    }
+
+    internal FsdControlResult InspectSaves()
+    {
+        if (_currentInDeepDungeon || _dutyState?.IsInDuty == true || DutyState.IsClientTransitioning ||
+            !DungeonCatalog.TryGetByDungeonId(_configuration.Farming.DungeonId, out var dungeon) ||
+            Service.LocalPlayer is not { IsDead: false } player ||
+            NpcInteractionGuard.FindByBaseId(dungeon.NpcDataId) is not { } npc ||
+            !NpcInteractionGuard.InteractionRange.HasArrived(player.Position, npc.Position))
+            return new(false, "請在地宮入口查詢存檔。");
+        return new(TryStartOutsideDutyFsd(() => new SaveInspection(dungeon), 1, false, null, out var error),
+            error, Scenario: "saves");
+    }
+
+    private sealed class SaveInspection(DungeonData dungeon) : IScenario
+    {
+        private readonly DungeonEntryController _reader = new(dungeon, 0, prepared: new PreparedSaveBinding())
+            { InspectOnly = true };
+        public string Name => "查詢存檔";
+        public bool IsComplete => _reader.Result.Outcome != EntryOutcome.Pending;
+        public bool ShouldLoop => false;
+        public bool CountsAsCycle => false;
+        public bool RequiresDutyCompletionEvent => false;
+        public void Initialize(RunContext context) => _reader.Prepare(context);
+        public void Update(global::Dalamud.Plugin.Services.IFramework framework) => _reader.Update();
+        public void Dispose() => _reader.Dispose();
+    }
+
+    internal FsdControlResult Attach()
+    {
+        if (_dutyState is not { IsInDuty: true, IsTransitioning: false, StateReadFailed: false, Floor: > 0 } duty ||
+            Service.LocalPlayer is not { IsDead: false } || DutyState.IsClientTransitioning ||
+            Service.Condition[global::Dalamud.Game.ClientState.Conditions.ConditionFlag.DutyRecorderPlayback] ||
+            Service.ClientState.TerritoryType == PreEcho.EncounterCatalog.StandalonePt99Territory)
+            return new(false, "需要已載入的地宮實戰副本。");
+        var p = _configuration.Farming.GetPreferences(_configuration, FarmingMode.DeepProgression);
+        var request = new FsdFarmingRequest(FarmingMode.DeepProgression, SaveUse.Attached,
+            (duty.Floor - 1) / 10 * 10 + 1, 1, false, new(false, true, true, p.OpenBronze), DungeonId: duty.DungeonId);
+        return new(TryStartFarming(request, out string error), error);
+    }
+
     private static readonly string[] FarmingModeLabels =
         ["挖寶藏", "強化／陶片", "寶藏發現成就", "死靈術士"];
     private static readonly string[] HoardFloorsetLabels = ["21–30 層", "31–40 層"];
@@ -41,6 +92,7 @@ internal partial class FsdEngine
         ImGui.SetNextItemWidth(260);
         if (ImGui.Combo("地宮##fsdDungeon", ref dungeon, FarmingDungeonLabels, FarmingDungeonLabels.Length))
         {
+            _startSource = 0;
             settings.DungeonId = dungeon switch
             {
                 1 => 1u,
@@ -62,6 +114,7 @@ internal partial class FsdEngine
         ImGui.SetNextItemWidth(260);
         if (ImGui.Combo("模式##fsdMode", ref mode, labels, labels.Length))
         {
+            _startSource = 0;
             if (orthos)
                 settings.OrthosMode = mode == 0 ? FarmingMode.Hoard : FarmingMode.DeepProgression;
             else
@@ -73,6 +126,11 @@ internal partial class FsdEngine
         ImGui.EndDisabled();
 
         ImGui.BeginDisabled(running);
+        if (effectiveMode == FarmingMode.DeepProgression)
+        {
+            ImGui.SetNextItemWidth(180);
+            ImGui.Combo("開始方式##fsdSource", ref _startSource, StartSources, StartSources.Length);
+        }
         if (effectiveMode == FarmingMode.Hoard && orthos)
             ImGui.TextDisabled("起始層段 21–30 層");
         else if (effectiveMode == FarmingMode.Hoard)
@@ -86,7 +144,7 @@ internal partial class FsdEngine
                 _configuration.Save();
             }
         }
-        else if (settings.DungeonId == 3)
+        else if (settings.DungeonId == 3 && _startSource == 0)
         {
             int start = settings.OrthosStartFloor == 21 ? 1 : 0;
             if (ImGui.Combo("新存檔起始層##eoStart", ref start, OrthosStartLabels, OrthosStartLabels.Length))
@@ -116,18 +174,17 @@ internal partial class FsdEngine
         bool silver = options?.OpenSilver ?? preferences.OpenSilver;
         bool bronze = options?.OpenBronze ?? preferences.OpenBronze;
         bool changed;
-        ImGui.BeginDisabled(ProgressionPauseLocked);
         ImGui.BeginDisabled(FarmingTargetPolicy.LocksHoard(mode));
         changed = ImGui.Checkbox("探索埋藏的寶藏", ref hoard);
         ImGui.EndDisabled();
         ImGui.BeginDisabled(FarmingTargetPolicy.LocksGold(mode));
         changed |= ImGui.Checkbox("開啟金寶箱", ref gold);
         ImGui.EndDisabled();
-        ImGui.BeginDisabled(FarmingTargetPolicy.LocksSilverBronze(mode) ||
+        ImGui.BeginDisabled(FarmingTargetPolicy.LocksSilver(mode) ||
             mode == FarmingMode.Aetherpool && silver && !bronze);
         changed |= ImGui.Checkbox("開啟銀寶箱", ref silver);
         ImGui.EndDisabled();
-        ImGui.BeginDisabled(FarmingTargetPolicy.LocksSilverBronze(mode) ||
+        ImGui.BeginDisabled(FarmingTargetPolicy.LocksBronze(mode) ||
             mode == FarmingMode.Aetherpool && bronze && !silver);
         changed |= ImGui.Checkbox("開啟銅寶箱", ref bronze);
         ImGui.EndDisabled();
@@ -158,12 +215,10 @@ internal partial class FsdEngine
         }
         ImGui.EndDisabled();
         ImGui.Spacing();
-        DrawCycleOptions(preferences);
-        ImGui.EndDisabled();
+        if (!(running ? _ddHost?.ActiveFarming?.Session.Plan.ProtectedSource == true : _startSource != 0))
+            DrawCycleOptions(preferences);
         if (running)
         {
-            if (ProgressionPauseLocked && _ddHost is { } active && !string.IsNullOrEmpty(active.CurrentStatus))
-                ImGui.TextWrapped(active.CurrentStatus);
             ImGui.TextDisabled($"完成循環：{_ddHost!.CompletedLoops}/{(_ddHost.Infinite ? "∞" : _ddHost.TargetLoops)}");
             if (_ddHost.ActiveFarming?.Session.Plan.ContinueOnFailure == true || _ddHost.FarmingFailures > 0)
                 ImGui.TextDisabled($"失敗重試：{_ddHost.FarmingFailures}");
@@ -218,10 +273,11 @@ internal partial class FsdEngine
 
     public FsdControlResult StartSelectedFarming(FsdStartRequest request)
     {
-        if (Service.ClientState.TerritoryType == MasterPlayer.MechanicRuntime.EncounterCatalog.StandalonePt99Territory)
+        if (Service.Condition[global::Dalamud.Game.ClientState.Conditions.ConditionFlag.DutyRecorderPlayback])
+            return new(false, "錄影回放期間不能啟動攻略。");
+        if (Service.ClientState.TerritoryType == PreEcho.EncounterCatalog.StandalonePt99Territory)
         {
-            if (request.StopAfterFloor.HasValue || request.DiagnosticStartFloor.HasValue || request.ResumeSlot.HasValue ||
-                request.Scenario == FsdStartScenario.ControlledSurvey)
+            if (request.Slot.HasValue)
                 return new(false, "單 99 王戰沒有十層組起點或存檔槽位。");
             if (_dutyState is not { IsInDuty: true, IsTransitioning: false, DungeonId: 4, Floor: 99, PassageOpen: false } ||
                 Service.LocalPlayer is not { IsDead: false })
@@ -232,24 +288,22 @@ internal partial class FsdEngine
         }
         var settings = _configuration.Farming;
         uint dungeonId = settings.DungeonId is 1 or 2 or 3 ? settings.DungeonId : 4u;
-        if (request.Scenario == FsdStartScenario.ControlledSurvey)
-            return new FsdControlResult(false, "妖宮受控採集已移除。");
         var effectiveMode = settings.EffectiveMode();
         var p = settings.GetPreferences(_configuration, effectiveMode);
         bool prepared = effectiveMode is FarmingMode.Aetherpool or FarmingMode.HoardDiscovery;
         int startFloor = effectiveMode == FarmingMode.Hoard ? settings.HoardStartFloor(_fsfScenarioIndex)
             : dungeonId == 3 ? settings.OrthosStartFloor : 1;
-        var farming = new FsdFarmingRequest(effectiveMode, prepared ? SaveUse.Prepared : SaveUse.Create,
+        var farming = new FsdFarmingRequest(effectiveMode, request.Slot.HasValue ? SaveUse.Existing : prepared ? SaveUse.Prepared : SaveUse.Create,
             startFloor, p.Cycles, p.Infinite,
             new FarmingTargets(p.BandedEnabled == true, p.OpenGold, p.OpenSilver, p.OpenBronze),
-            request, DungeonId: dungeonId) { ContinueOnFailure = p.ContinueOnFailure };
+            request.Slot, DungeonId: dungeonId) { ContinueOnFailure = p.ContinueOnFailure };
         bool started = TryStartFarming(farming, out string error);
         return new FsdControlResult(started, error);
     }
 
     public bool TryStartFarming(FsdFarmingRequest request, out string error)
     {
-        var (mode, saveUse, startFloor, cycles, infinite, targets, checkpointOptions, dungeonId) = request;
+        var (mode, saveUse, startFloor, cycles, infinite, targets, slot, dungeonId) = request;
         if (mode == FarmingMode.DeepProgression && dungeonId is 1 or 2 &&
             Service.LocalPlayer?.ClassJob.RowId is not (23 or 31 or 38))
         {
@@ -257,74 +311,43 @@ internal partial class FsdEngine
             return false;
         }
         var (hoard, gold, silver, bronze) = targets;
-        var (stopAfterFloor, diagnosticStartFloor, resumeSlot, holdOnFailure, _) = checkpointOptions ?? new FsdStartRequest();
-        bool holdAfterClear = checkpointOptions?.HoldAfterClear == true;
-        int maxFloor = dungeonId == 1 ? 200 : 100;
-        int terminalEntry = maxFloor - 9;
-        bool hoardReview = holdAfterClear && dungeonId == 4 && mode == FarmingMode.Hoard &&
-            diagnosticStartFloor is 21 or 31 && !stopAfterFloor.HasValue;
-        if (stopAfterFloor.HasValue && (mode != FarmingMode.DeepProgression ||
-            stopAfterFloor.Value < 10 || stopAfterFloor.Value > maxFloor || stopAfterFloor.Value % 10 != 0))
+        bool attached = saveUse == SaveUse.Attached;
+        if (saveUse == SaveUse.Existing ? slot is not (1 or 2) : slot.HasValue)
         {
-            error = $"停止層數只支援深層攻略模式，且必須為 10 至 {maxFloor} 的十層邊界。";
+            error = "指定存檔必須為 1 或 2。";
             return false;
         }
+        if (attached && (_dutyState is not { StateReadFailed: false, IsTransitioning: false } current ||
+            current.DungeonId != dungeonId || current.Floor <= 0 || (current.Floor - 1) / 10 * 10 + 1 != startFloor))
+        {
+            error = "接管來源與當前副本層段不符。";
+            return false;
+        }
+        if (attached != (_dutyState?.IsInDuty == true) || (!attached && _currentInDeepDungeon) ||
+            Service.Condition[global::Dalamud.Game.ClientState.Conditions.ConditionFlag.DutyRecorderPlayback])
+        {
+            error = "啟動來源與目前副本狀態不符。";
+            return false;
+        }
+        if (saveUse == SaveUse.Existing)
+        {
+            if (mode != FarmingMode.DeepProgression)
+            {
+                error = "指定槽位續檔只支援死靈術士模式。";
+                return false;
+            }
+            startFloor = 0;
+        }
+        bool single = attached || saveUse == SaveUse.Existing;
+        if (single) { cycles = 1; infinite = false; }
         if (!FarmingPlan.TryCreate(mode, saveUse, startFloor, cycles, infinite, hoard, gold, silver, bronze,
                 out var plan, out error, dungeonId)) return false;
-        if (!hoardReview && (holdOnFailure || resumeSlot.HasValue) && (mode != FarmingMode.DeepProgression ||
-            (!stopAfterFloor.HasValue && (!diagnosticStartFloor.HasValue || resumeSlot.HasValue && !holdOnFailure)) ||
-            (resumeSlot.HasValue && (resumeSlot.Value < 0 || !diagnosticStartFloor.HasValue))))
-        {
-            error = "保留現場須指定深層測試起點或停止層；續用槽位須指定起點，並設定停止層或保留失敗現場。";
-            return false;
-        }
-        bool validDiagnosticStart = dungeonId switch
-        {
-            1 => diagnosticStartFloor is 1 or 51,
-            2 or 3 => diagnosticStartFloor is 1 or 21,
-            _ => diagnosticStartFloor is 1 or 21 or 31 or 51 or 71
-        };
-        if (!hoardReview && diagnosticStartFloor is { } checkpoint && (mode != FarmingMode.DeepProgression ||
-            (resumeSlot.HasValue ? checkpoint < 1 || checkpoint > terminalEntry || checkpoint % 10 != 1
-                : !validDiagnosticStart) ||
-            stopAfterFloor is { } endFloor && endFloor < checkpoint + 9))
-        {
-            error = "新建測試起點與地宮設定不符；指定續用槽位須為十層組起點，且停止層數如有指定須為組末或之後。";
-            return false;
-        }
-        plan = plan! with { StopAfterFloor = stopAfterFloor, StartFloor = diagnosticStartFloor ?? plan.StartFloor,
-            ContinueOnFailure = request.ContinueOnFailure, HoldOnFailure = holdOnFailure,
-            HoldAfterClear = holdAfterClear };
-        if (_dutyState is { IsInDuty: true } duty &&
-            ((!holdOnFailure && !hoardReview) || !resumeSlot.HasValue || resumeSlot is < 0 or > 1 ||
-            duty.IsTransitioning || duty.DungeonId != dungeonId ||
-            duty.Floor < plan.StartFloor || duty.Floor >= plan.StartFloor + 10))
-        {
-            error = "原副本接續只支援保留現場的測試，須指定來源槽位與目前所在層段起點。";
-            return false;
-        }
-        var session = new FarmingSession(plan, resumeSlot ?? -1);
+        plan = plan! with { ContinueOnFailure = !single && request.ContinueOnFailure };
+        var session = new FarmingSession(plan, (slot ?? 0) - 1);
         string? key = plan.ShowsDetailedMap
             ? DetailedMapScenarioCatalog.Find(plan.DungeonId, plan.StartFloor)?.Key : null;
         bool started = TryStartOutsideDutyFsd(() => new FarmingScenario(session), cycles, infinite, key, out error);
-        if (started)
-        {
-            _farmingError = null;
-            _configuration.Farming.DungeonId = dungeonId;
-            if (dungeonId == 4)
-                _configuration.Farming.Mode = mode;
-            else if (dungeonId == 3)
-                _configuration.Farming.OrthosMode = mode;
-            if (dungeonId == 4 && mode == FarmingMode.Hoard)
-            {
-                _fsfScenarioIndex = startFloor == 21 ? 0 : 1;
-                _configuration.NecromancerFsdScenarioIndex = _fsfScenarioIndex;
-            }
-            var p = _configuration.Farming.GetPreferences(_configuration, mode);
-            p.BandedEnabled = hoard; p.OpenGold = gold; p.OpenSilver = silver; p.OpenBronze = bronze;
-            p.ContinueOnFailure = plan.ContinueOnFailure; p.Cycles = cycles; p.Infinite = infinite;
-            _configuration.Save();
-        }
+        if (started) _farmingError = null;
         return started;
     }
 }

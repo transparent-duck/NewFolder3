@@ -26,37 +26,29 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 		/// be ranked from the stable floor topology.
 		/// </summary>
 		public unsafe EnemyChaseTarget? GetClearingTarget(
-			RunContext? context,
+			OrthosPullPolicy orthos,
 			InstanceContentDeepDungeon* dd,
 			NormalFloorGraphSnapshot? normalGraph,
 			int playerRoomIndex,
 			Vector3 playerPosition,
             out EnemyChaseAcquisitionFailure acquisitionFailure,
-            bool allowNewTargets = true,
-            Func<IBattleChara, bool>? canEngage = null)
-		{
-			acquisitionFailure = EnemyChaseAcquisitionFailure.None;
-
-			// 1. Prefer aggroed hostile (from hate list)
-			var aggroed = CombatTargetingHelpers.PickExcludedAggroTarget(context, canEngage ?? (static _ => true))
-				?? PickAggroedHostileAnyRange(playerPosition, canEngage);
-            if (aggroed == null && canEngage != null)
-                aggroed = CombatTargetingHelpers.PickExcludedAggroTarget(context, static _ => true)
-                    ?? PickAggroedHostileAnyRange(playerPosition, null);
-			if (aggroed != null)
-			{
-				return TrackAndReturn(aggroed);
-			}
-
-			if (!allowNewTargets)
-			{
+            in FloorCombatPlan combat)
+        {
+            acquisitionFailure = EnemyChaseAcquisitionFailure.None;
+            if (combat.Pursuit is { } engaged)
+            {
+                if (_currentTargetId != engaged.GameObjectId) _lastTopologyPlayerRoomIndex = -1;
+                _currentTargetId = engaged.GameObjectId;
+                _lastTarget = engaged;
+                return engaged;
+            }
+            if (!combat.AllowPull)
+            {
                 acquisitionFailure = EnemyChaseAcquisitionFailure.NoObservedHostile;
-				_currentTargetId = 0;
-				_lastTarget = null;
-				return null;
-			}
+                ReleaseTarget(_currentTargetId);
+                return null;
+            }
 
-            var orthos = context?.OrthosPull ?? default;
 			// 2. Persist existing clearing target if still alive
 			if (_currentTargetId != 0 && !IsDeprioritized(_currentTargetId))
 			{
@@ -133,40 +125,6 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 			_lastTarget = null;
 			_lastTopologyPlayerRoomIndex = -1;
 			_reportedAvoidedNames.Clear();
-		}
-
-		private IBattleChara? PickAggroedHostileAnyRange(Vector3 playerPosition,
-            Func<IBattleChara, bool>? canEngage)
-		{
-			IBattleChara? selected = null;
-			float selectedDistSq = float.MaxValue;
-
-			foreach (var obj in Service.GameObjects)
-			{
-				if (obj is not IBattleChara bnpc ||
-				    obj.ObjectKind != global::Dalamud.Game.ClientState.Objects.Enums.ObjectKind.BattleNpc ||
-				    (global::Dalamud.Game.ClientState.Objects.Enums.BattleNpcSubKind)obj.SubKind != global::Dalamud.Game.ClientState.Objects.Enums.BattleNpcSubKind.Combatant ||
-				    !bnpc.IsTargetable ||
-				    bnpc.IsDead)
-				{
-					continue;
-				}
-
-				if (!IsAggroedToPlayer(bnpc.GameObjectId) || canEngage?.Invoke(bnpc) == false)
-					continue;
-
-				if (_currentTargetId != 0 && bnpc.GameObjectId == _currentTargetId)
-					return bnpc;
-
-				var distSq = DistSqXZ(bnpc.Position, playerPosition);
-				if (distSq < selectedDistSq)
-				{
-					selected = bnpc;
-					selectedDistSq = distSq;
-				}
-			}
-
-			return selected;
 		}
 
         private bool IsNewTargetAllowed(IBattleChara target)

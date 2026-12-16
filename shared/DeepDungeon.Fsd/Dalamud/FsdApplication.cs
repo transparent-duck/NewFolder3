@@ -1,6 +1,6 @@
 using Gameplay.Dalamud.Encounter;
 using DeepDungeon.Fsd.Dalamud.Movement;
-using MasterPlayer.MechanicRuntime;
+using PreEcho;
 using global::Dalamud.Plugin;
 using global::Dalamud.Plugin.Services;
 using DeepDungeon.Fsd.Core;
@@ -92,7 +92,7 @@ public sealed partial class FsdApplication : IFsdApplication
             _module = module;
             _module.Initialize();
             Service.Log.Info($"[FSD] Host {hostIdentity}/{hostVersion}; engine {FsdEngineIdentity.InformationalVersion}.");
-            Service.Log.Info($"[FSD] builds engineMvid={typeof(FsdApplication).Assembly.ManifestModule.ModuleVersionId}; coreMvid={typeof(DeepDungeon.Fsd.Core.FarmingSessionPolicy).Assembly.ManifestModule.ModuleVersionId}; runtimeMvid={typeof(FsdSettings).Assembly.ManifestModule.ModuleVersionId}; gameplayMvid={typeof(EncounterMechanicHost).Assembly.ManifestModule.ModuleVersionId}; mechanicMvid={typeof(MasterPlayer.MechanicRuntime.EncounterHintPlanner).Assembly.ManifestModule.ModuleVersionId}");
+            Service.Log.Info($"[FSD] builds engineMvid={typeof(FsdApplication).Assembly.ManifestModule.ModuleVersionId}; coreMvid={typeof(DeepDungeon.Fsd.Core.FarmingSessionPolicy).Assembly.ManifestModule.ModuleVersionId}; runtimeMvid={typeof(FsdSettings).Assembly.ManifestModule.ModuleVersionId}; gameplayMvid={typeof(EncounterMechanicHost).Assembly.ManifestModule.ModuleVersionId}; mechanicMvid={typeof(PreEcho.EncounterHintPlanner).Assembly.ManifestModule.ModuleVersionId}");
         }
         catch (Exception startupError)
         {
@@ -170,7 +170,6 @@ public sealed partial class FsdApplication : IFsdApplication
             _spin.Update();
             _module.Update(framework);
             _losDebug?.Update();
-            _losMap?.Update();
         }
         catch
         {
@@ -212,29 +211,13 @@ public sealed partial class FsdApplication : IFsdApplication
         try { _module?.DrawSitePoolOverlay(); }
         catch (Exception ex) { Service.Log.Error($"[FSD] site-pool overlay: {ex}"); }
         _losDebug?.Draw();
-        _losMap?.Draw();
         // Standalone automation does not draw encounter overlays.
     }
 
     public void DrawDeepDungeonFormalPanel() { ThrowIfDisposed(); _module.DrawDeepDungeonFormalPanel(); }
     public void DrawGeneralAssistantSettings() { ThrowIfDisposed(); _module.DrawGeneralAssistantSettings(); }
     public void DrawCompanionSettings() { ThrowIfDisposed(); _module.DrawCompanionSettings(); }
-    public void DrawDeepDungeonDebugPanel()
-    {
-        ThrowIfDisposed();
-        bool showLosMap = _losMap != null;
-        _module.DrawDeepDungeonDebugPanel(ref showLosMap);
-        SetLosMapEnabled(showLosMap);
-    }
-
-    private void SetLosMapEnabled(bool enabled)
-    {
-        if (enabled) _losMap ??= new LosMapOverlay();
-        else _losMap = null;
-    }
     public object GetMobPilotSnapshot() { ThrowIfDisposed(); return _module.GetMobPilotSnapshot(); }
-    public object GetPilgrimsTraverseFsdPreflight(int startFloor) { ThrowIfDisposed(); return _module.GetPilgrimsTraverseFsdPreflight(startFloor); }
-    public object StartPilgrimsTraverseFsd(int startFloor, int targetLoops, bool infinite, string? confirmation, string? leaveModeOverride = null) { ThrowIfDisposed(); return _module.StartPilgrimsTraverseFsd(startFloor, targetLoops, infinite, confirmation, leaveModeOverride); }
 
     public FsdControlResult StartFarming(FsdFarmingRequest request)
     {

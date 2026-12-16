@@ -30,6 +30,7 @@ internal sealed class DungeonEntryController : IDisposable
     private long _lastNativeRequestAt = long.MinValue;
     private long _panelsAbsentSince;
     private string _lastStatus = "";
+    internal bool InspectOnly { get; init; }
     public bool IsPrepared => _context != null;
     public EntryResult Result { get; private set; } = new(EntryOutcome.Pending, -1, 0, "");
     public int SourceFloor => _bound is { Empty: false } source ? source.StartFloor : _requestedFloor;
@@ -113,6 +114,20 @@ internal sealed class DungeonEntryController : IDisposable
         var facts = new EntryFacts(false, ctx.Duty.IsInDuty, ctx.Duty.DungeonId, ctx.Duty.Floor,
             ui.Kind, _bound.HasValue, ui.QueuePending, ui.QueueMatches, Service.PartyList.Length <= 1);
         var decision = EntryUiPolicy.Decide(facts, _dungeon.DutyDungeonId, SourceFloor, _prepared == null);
+        if (InspectOnly)
+        {
+            if (decision.Action == EntryAction.SelectSave)
+            {
+                if (ui.Slots == null || !_dispatch.IsStable(now)) return Result;
+                var slots = ui.Slots.Select(slot => new { slot = slot.Index + 1, empty = slot.Empty,
+                    floor = slot.StartFloor, enterable = slot.Enterable, progress = slot.Progress }).ToArray();
+                Service.Log.Information("[FSD.Command] operation=saves data={Result:l}",
+                    System.Text.Json.JsonSerializer.Serialize(new { ok = true, dungeon = _dungeon.DutyDungeonId, slots }));
+                return Result = new(EntryOutcome.SourceVerified, -1, 0, "已讀取存檔。");
+            }
+            if (decision.Action is not (EntryAction.InteractNpc or EntryAction.OpenSaves or EntryAction.Wait))
+                return Fail("查詢存檔時遇到其他入場操作，已停止。");
+        }
         if (decision.Action == EntryAction.Conflict) return Fail(decision.Reason);
         if (decision.Action == EntryAction.Complete)
         {
@@ -155,8 +170,7 @@ internal sealed class DungeonEntryController : IDisposable
                 if (candidates.Length == 0) return Fail("存檔列表沒有可用空槽，無法新建。");
                 _bound = candidates.FirstOrDefault(slot => slot.Index == _preferredSlot, candidates[0]);
             }
-            if (!ui.Slots.Any(slot => SameSource(_bound!.Value, slot) && slot.Enterable &&
-                (_prepared?.RequireCheckpointMatch != true || slot == _bound.Value)))
+            if (!ui.Slots.Any(slot => SameSource(_bound!.Value, slot) && slot.Enterable))
                 return Fail("綁定的來源存檔已變更，無法確認入場來源。", sourceConflict: true);
         }
         if (decision.Action == EntryAction.InteractNpc)
@@ -232,6 +246,9 @@ internal sealed class DungeonEntryController : IDisposable
     {
         var npc = NpcInteractionGuard.FindByBaseId(_dungeon.NpcDataId);
         var player = Service.LocalPlayer;
+        if (InspectOnly && (npc == null || player == null ||
+            !NpcInteractionGuard.InteractionRange.HasArrived(player.Position, npc.Position)))
+        { Fail("已離開入口 NPC 的互動範圍。"); return; }
         if (npc == null || player == null) { SetStatus("等待入口 NPC 與角色。"); return; }
         if (!NpcInteractionGuard.InteractionRange.HasArrived(player.Position, npc.Position))
         {

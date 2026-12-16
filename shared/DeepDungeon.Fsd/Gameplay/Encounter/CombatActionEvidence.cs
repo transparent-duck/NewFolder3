@@ -1,7 +1,7 @@
 using System.Numerics;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.Game.Object;
-using MasterPlayer.MechanicRuntime;
+using PreEcho;
 
 namespace Gameplay.Dalamud.Encounter;
 
@@ -20,6 +20,13 @@ internal sealed class CombatActionEvidence : IDisposable
     internal readonly record struct TargetAction(DateTime At, uint ActionId, ushort Sequence, ulong TargetId,
         Vector3 Origin, Vector3 Target);
     private TargetAction? _sent;
+    private (ulong Id, DateTime At) _lastDamage;
+
+    // Non-consuming: a hit on B must never take the pending sight reply for A.
+    internal (ulong Id, DateTime At) LastDirectDamage
+    {
+        get { lock (_sync) return _lastDamage; }
+    }
     private volatile bool _hasReply;
     private (TargetAction Action, bool SightRejected) _reply;
 
@@ -36,7 +43,7 @@ internal sealed class CombatActionEvidence : IDisposable
 
     internal readonly record struct EffectReceipt(
         DateTime At, uint CasterEntityId, byte ActionType, uint ActionId, ulong MainTargetId,
-        uint SourceSequence, uint GlobalSequence, MechanicActionEffectTarget[] Targets);
+        uint SourceSequence, uint GlobalSequence, EffectRecipient[] Targets);
 
     internal void Observe(in ActionCall call)
     {
@@ -63,6 +70,8 @@ internal sealed class CombatActionEvidence : IDisposable
             if (_effects.Count == EffectCapacity)
                 _lastDroppedEffect = _effects.Dequeue().At;
             _effects.Enqueue(effect);
+            if (DamagesMainTarget(effect.MainTargetId, effect.Targets))
+                _lastDamage = (effect.MainTargetId, effect.At);
             if (_sent is not { } sent || effect.SourceSequence != sent.Sequence) return;
             foreach (var target in effect.Targets)
             {
@@ -75,11 +84,29 @@ internal sealed class CombatActionEvidence : IDisposable
         }
     }
 
+    internal static bool DamagesMainTarget(ulong mainTarget, EffectRecipient[] targets)
+    {
+        foreach (var recipient in targets)
+        {
+            if (recipient.Id != mainTarget) continue;
+            foreach (var raw in recipient.RawEffects)
+            {
+                // Damage, blocked damage, parried damage. The high byte
+                // extends the 16-bit value when the large-value flag is set.
+                if ((byte)raw is not (3 or 5 or 6)) continue;
+                if ((ushort)(raw >> 48) != 0 || ((raw >> 40) & 0x40) != 0 && (byte)(raw >> 32) != 0)
+                    return true;
+            }
+        }
+        return false;
+    }
+
     internal void ObserveSightRejection(uint actionId, uint sequence)
     {
         lock (_sync)
         {
             if (_sent is not { } sent || sent.Sequence != sequence || sent.ActionId != actionId) return;
+            if (_lastDamage.Id == sent.TargetId && _lastDamage.At <= sent.At) _lastDamage = default;
             _reply = (sent, true);
             _hasReply = true;
             _sent = null;

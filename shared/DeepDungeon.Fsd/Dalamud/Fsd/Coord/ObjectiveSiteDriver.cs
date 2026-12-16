@@ -9,7 +9,7 @@ using DeepDungeon.Fsd.Dalamud.Map;
 using DeepDungeon.Fsd.Dalamud.Runtime;
 using DeepDungeon.Fsd.Dalamud.Runtime.Floor;
 using FFXIVClientStructs.FFXIV.Client.Game.InstanceContent;
-using MasterPlayer.MechanicRuntime;
+using PreEcho;
 
 namespace DeepDungeon.Fsd.Dalamud.Coord;
 
@@ -43,7 +43,7 @@ internal sealed class ObjectiveSiteDriver : IDisposable
     private long _seenInventoryRevision = -1;
     private long _seenEvidenceVersion = -1;
     private long _nextAttempt;
-    private readonly Dictionary<string, long> _attempts = new();
+    private readonly Dictionary<string, TravelProgress> _attempts = new();
     private readonly List<RoomSitePlanner.RouteWorkItem> _routeWork = new();
     private readonly List<(int Room, Vector3 Pos)> _anchors = new();
     private readonly List<int> _rooms = new();
@@ -76,11 +76,17 @@ internal sealed class ObjectiveSiteDriver : IDisposable
     /// <summary>Pipeline→scheduler channel: true while the bound op has a
     /// meaningful action in progress (dwell/interaction), false during
     /// plain travel.</summary>
+    // Null means no decision yet. Empty candidate lists alone cannot confirm a harvest.
+    internal enum WaitFor { None, Map, Passage, SilverHealth, Inventory, Chest, Intuition, Hoard }
+    internal readonly record struct FloorWorkSummary(int DeferredChests, bool HarvestReady,
+        string? RequiredFailure, WaitFor Waiting);
+    internal FloorWorkSummary? Work { get; private set; }
+    internal int StableRoom => _room.Current.Value;
+
     internal bool CommitProtected { get; set; }
     internal FloorKnowledge Floor => _knowledge!.Floor!;
     private bool _silverSafe;
-    internal string? BlockedWorkReason { get; private set; }
-    internal bool PassageSearchExhausted { get; private set; }
+    private string? _lastBlock;
 
     internal void SetNavigationMap(NavBitmap? map)
     {
@@ -99,6 +105,7 @@ internal sealed class ObjectiveSiteDriver : IDisposable
 
 
     internal ObjectiveSite? Head { get; private set; }
+    internal TravelProgress HeadTravel => _attempts[_committedKey];
     internal SiteWorkToken HeadToken => _committedToken;
 
     /// <summary>Chase-position sampler for the quota site — injected by the
@@ -139,7 +146,7 @@ internal sealed class ObjectiveSiteDriver : IDisposable
         DetailedMapRunSnapshot map,
         RunKnowledge knowledge,
         Func<FloorWorkPolicy> policy,
-        Action<string, object> record,
+        Action<string, object>? record,
         Func<ChestEntry, bool> canClearChestOvercap)
     {
         _map = map;
@@ -147,13 +154,25 @@ internal sealed class ObjectiveSiteDriver : IDisposable
         _policy = policy;
         _record = record;
         _canClearChestOvercap = canClearChestOvercap;
-        BlockedWorkReason = null;
+        _lastBlock = null;
         _routeDirty = true;
     }
 
     /// <summary>Force the next decision tick to rebuild the route —
     /// RequestPlanRefresh's only effect in the normal path.</summary>
     internal void MarkRouteDirty() => _routeDirty = true;
+
+    internal Func<Vector3, bool>? OptionalStopAllowed { get; set; }
+
+    // Evidence from the actual approach, not a straight line to the site.
+    // The same attempt can resume when that position becomes viable again.
+    internal void ObserveUnsafeApproach(SiteWorkToken token, Vector3 point)
+    {
+        if (_workPolicy.HarvestChests || Head?.Kind != ObjectiveSiteKind.ConfirmedChest ||
+            token != HeadToken || OptionalStopAllowed?.Invoke(point) != false) return;
+        HeadTravel.UnsafeApproach = point;
+        _routeDirty = true;
+    }
 
     internal void SetNormalGraph(NormalFloorGraphSnapshot? graph)
     {
@@ -238,7 +257,8 @@ internal sealed class ObjectiveSiteDriver : IDisposable
         if (dd == null || evidence?.PlayerPosition == null)
         {
             Status = evidence == null ? "no-evidence" : "no-dd";
-            Head = null;
+            Work = null;
+            ClearCommit();
             return;
         }
         TickKnowledgeDecision(dd, playerPos, evidence);
@@ -253,7 +273,8 @@ internal sealed class ObjectiveSiteDriver : IDisposable
         if (fk == null)
         {
             Status = "no-floor-knowledge";
-            Head = null;
+            Work = null;
+            ClearCommit();
             return;
         }
 
@@ -262,8 +283,9 @@ internal sealed class ObjectiveSiteDriver : IDisposable
             _routeDirty = true;
             _routeWork.Clear();
             _sites.Clear();
+            Work = null;
             CommitHead(null);
-            BlockedWorkReason = Status = reason;
+            _lastBlock = Status = reason;
             return;
         }
         var nowMs = Environment.TickCount64;
@@ -271,10 +293,15 @@ internal sealed class ObjectiveSiteDriver : IDisposable
         if (_silverSafe != silverSafe) { _silverSafe = silverSafe; _routeDirty = true; }
         foreach (var entry in fk.ChestLedger.Entries.Values)
         {
-            if (entry.PendingGoldOvercapSlotIndex is { } slot && _knowledge.GetPomanderStock(slot) < 3)
-                entry.PendingGoldOvercapSlotIndex = null;
-            if (entry.PendingSilverOvercapStoneRowId.HasValue && SiteSearchBoundary.ReadStoneCount(dd) is >= 0 and < 3)
-                entry.PendingSilverOvercapStoneRowId = null;
+            if (entry.PendingGoldOvercapSlotIndex is { } slot && _knowledge.GetPomanderStock(slot) < 3 ||
+                entry.PendingSilverOvercapStoneRowId.HasValue && SiteSearchBoundary.ReadStoneCount(dd) is >= 0 and < 3)
+            {
+                entry.CapacityFreed();
+                var chestKey = $"chest:{entry.EntityId}";
+                if (_failedWorkKeys.TryGetValue(chestKey, out var prior) && prior.Failure == FailureKind.InventoryUnconfirmed)
+                    _failedWorkKeys.Remove(chestKey);
+                _routeDirty = true;
+            }
             bool blocked = (entry.PendingGoldOvercapSlotIndex.HasValue || entry.PendingSilverOvercapStoneRowId.HasValue) &&
                 _canClearChestOvercap?.Invoke(entry) != true;
             if (blocked != entry.CapacityBlocked) { entry.CapacityBlocked = blocked; _routeDirty = true; }
@@ -285,15 +312,20 @@ internal sealed class ObjectiveSiteDriver : IDisposable
             || _knowledge.InventoryRevision != _seenInventoryRevision
             || evidence.Version != _seenEvidenceVersion
             || nowMs - _lastRebuildMs > 1500;
-        if (playerRoom >= 0 && playerRoom != _failureOriginRoom)
+        // Crossing a doorway can flip the raw room id without changing reachability.
+        if (playerRoom >= 0) _room.Sample(playerRoom, DateTime.UtcNow);
+        if (dirty && _room.Current.Value >= 0 && _failedWorkKeys.Count != 0)
         {
-            _failureOriginRoom = playerRoom;
-            foreach (var key in _failedWorkKeys.Where(item =>
-                         item.Value.Failure == FailureKind.Unreachable &&
-                         item.Value.Exhaustion == null && item.Value.Kind is (ObjectiveSiteKind.Candidate or ObjectiveSiteKind.RoomProbe or
-                             ObjectiveSiteKind.PassageSearch or ObjectiveSiteKind.BandedHoard or ObjectiveSiteKind.ConfirmedChest or ObjectiveSiteKind.Hoard))
-                         .Select(item => item.Key).ToArray())
-                dirty |= _failedWorkKeys.Remove(key);
+            // Compare with the position at failure, not the room entrance. A small
+            // step across the boundary is not evidence of a new approach.
+            List<string>? recovered = null;
+            foreach (var (key, failure) in _failedWorkKeys)
+                if (failure is { Failure: FailureKind.Unreachable, Exhaustion: null, Origin: { } origin } &&
+                    failure.Kind != ObjectiveSiteKind.Passage && failure.Room >= 0 &&
+                    _room.Current.Value != failure.Room && Vector3.DistanceSquared(playerPos, origin) >= 9f)
+                    (recovered ??= new()).Add(key);
+            if (recovered != null)
+                foreach (var key in recovered) dirty |= _failedWorkKeys.Remove(key);
         }
         if (dirty)
         {
@@ -310,7 +342,7 @@ internal sealed class ObjectiveSiteDriver : IDisposable
                     s.Kind is ObjectiveSiteKind.Quota or ObjectiveSiteKind.Passage or ObjectiveSiteKind.PassageSearch)
                 { lone = s; break; }
             CommitHead(lone);
-            Status = lone.HasValue ? $"head={lone.Value.Kind} route=empty" : BlockedWorkReason ?? "work-resolved";
+            Status = lone.HasValue ? $"head={lone.Value.Kind} route=empty" : _lastBlock ?? "work-resolved";
             EmitRouteRecord(fk);
             return;
         }
@@ -370,7 +402,8 @@ internal sealed class ObjectiveSiteDriver : IDisposable
             resolved = _routeResolved,
             hoardFact = fk.HoardProjection.Fact.ToString(),
             hoardSearch = fk.HoardProjection.SearchStatus.ToString(),
-            deferredRequiredChests = fk.DeferredRequiredChestCount,
+            deferredRequiredChests = Work?.DeferredChests, requiredFailure = Work?.RequiredFailure,
+            waitingFor = Head == null ? _lastBlock : null,
             // pooled-profile telemetry: membership availability, the
             // deterministic unranked fill count and whether point
             // probabilities carry a real floor estimate.
@@ -394,8 +427,8 @@ internal sealed class ObjectiveSiteDriver : IDisposable
                 // execution; a new attempt exists only for first commit.
                 var generation = _knowledge!.Floor?.Generation ?? 0;
                 if (!_attempts.TryGetValue(key, out var attempt))
-                    _attempts[key] = attempt = ++_nextAttempt;
-                _committedToken = new SiteWorkToken(generation, key, attempt);
+                    _attempts[key] = attempt = new(++_nextAttempt);
+                _committedToken = new SiteWorkToken(generation, key, attempt.Id);
             }
         }
         else
@@ -579,7 +612,8 @@ internal sealed class ObjectiveSiteDriver : IDisposable
         // ---- produce the legal possibility pool ----
         var produced = ObjectiveSiteSource.Produce(
             spawnRoom, candidates, intel);
-                fk.DeferredRequiredChestCount = 0;
+        int deferredChests = 0;
+        var waiting = WaitFor.None;
         foreach (var entry in fk.ChestLedger.Entries.Values)
         {
             bool enabled = entry.Kind switch
@@ -588,16 +622,33 @@ internal sealed class ObjectiveSiteDriver : IDisposable
                 FloorChestKind.Silver => policy.OpenSilver,
                 _ => policy.OpenBronze
             };
-            if (!enabled || entry.Resolved || entry.CapacityBlocked) continue;
-            if (entry.Kind == FloorChestKind.Silver && !_silverSafe ||
+            if (!enabled || entry.Resolved) continue;
+            if (entry.CapacityBlocked || entry.Kind == FloorChestKind.Silver && !_silverSafe ||
                 entry.SeenSequence == evidence.RefreshSequence && !entry.Object.IsTargetable)
             {
-                if (policy.HarvestChests) fk.DeferredRequiredChestCount++;
+                if (policy.HarvestChests)
+                {
+                    deferredChests++;
+                    if (entry.Kind == FloorChestKind.Silver && !_silverSafe) waiting = WaitFor.SilverHealth;
+                    else if (waiting == WaitFor.None) waiting = entry.CapacityBlocked ? WaitFor.Inventory : WaitFor.Chest;
+                }
                 continue;
+            }
+            // Keep the observation and all reply/attempt evidence. Only
+            // admission to this route changes when the threat moves or dies.
+            var key = $"chest:{entry.EntityId}";
+            if (!policy.HarvestChests && OptionalStopAllowed is { } allowed)
+            {
+                if (!allowed(entry.Position)) continue;
+                if (_attempts.TryGetValue(key, out var attempt) && attempt.UnsafeApproach is { } via)
+                {
+                    if (!allowed(via)) continue;
+                    attempt.UnsafeApproach = null;
+                }
             }
             produced.Add(new ObjectiveSite(-3, ObjectiveSiteKind.ConfirmedChest, entry.RoomIndex, entry.Position,
                 ObjectiveSiteSource.RewardOf(ObjectiveSiteKind.ConfirmedChest, entry.Kind), 3f, ObjectiveSiteStatus.Open,
-                Chest: entry.Kind, Key: $"chest:{entry.EntityId}", ActorId: entry.EntityId));
+                Chest: entry.Kind, Key: key, ActorId: entry.EntityId));
         }
         if (fact == HoardFact.Located && exact is { } point)
             produced.Add(new ObjectiveSite(-2, ObjectiveSiteKind.Hoard, exactRoom ?? -1, point,
@@ -614,10 +665,10 @@ internal sealed class ObjectiveSiteDriver : IDisposable
         // excluded AFTER live/remembered/exact generation, BEFORE the
         // completion merge and admission/required counts; never recorded
         // as completed.
+        var requiredFailure = ExcludeFailedWork(produced, playerPos, evidence, policy);
         bool blindCoverageGap = blindSearch &&
             candidates.Any(candidate => _failedWorkKeys.ContainsKey(candidate.Key) &&
                 !fk.IsProbeCompleted(candidate.Key));
-        ExcludeFailedWork(produced, playerPos, evidence);
 
         // Status merge: completion truth lives in knowledge, not in the
         // previous pool, so an omitted-then-reproduced site cannot revive
@@ -959,13 +1010,21 @@ internal sealed class ObjectiveSiteDriver : IDisposable
             _failedWorkKeys.ContainsKey("banded-hoard"), hoardWorkRemaining > 0, fk.IntuitionUsePendingThisFloor, blindCoverageGap,
             exhausted);
         bool hoardResolved = fk.HoardProjection.SearchStatus is HoardSearchStatus.Done or HoardSearchStatus.Exhausted;
-        fk.SearchObligationsResolved = hoardResolved;
+
+
+        // Losing the final legal action is not evidence of an empty floor.
+        if (fk.HoardProjection.SearchStatus == HoardSearchStatus.Blocked)
+            requiredFailure ??= incompleteBlindSearch ? "部分寶藏候選點探查失敗，無法完成本層搜尋。"
+                : "尚有寶藏工作，但沒有可繼續探查的位置。";
+        if (policy.DiscoveryOnly && fk.HoardProjection is { Fact: HoardFact.Unknown, SearchStatus: HoardSearchStatus.Exhausted })
+            requiredFailure ??= "寶藏檢查沒有取得可靠結果。";
 
         // Keep admitted chests on the route while combat runs alongside travel.
         // Only chase actively when there is no useful room work left.
         var useful = requiredSites.Count + selectedCandidates.Count + admittedChests;
-        if (useful == 0 && fk.DeferredRequiredChestCount == 0 && (!passageOpen || inCombatNow) &&
-            !_failedWorkKeys.ContainsKey("quota"))
+        if (!passageOpen && _failedWorkKeys.TryGetValue("quota", out var quotaFailure))
+            requiredFailure ??= $"無法取得清怪房間資料（{quotaFailure.Failure}）。";
+        if (useful == 0 && (inCombatNow || !passageOpen && deferredChests == 0 && requiredFailure == null))
             produced.Add(new ObjectiveSite(
                 -1, ObjectiveSiteKind.Quota, -1,
                 ChasePositionProvider?.Invoke() ?? playerPos,
@@ -975,21 +1034,33 @@ internal sealed class ObjectiveSiteDriver : IDisposable
         // Passage: open, out of combat, hoard resolved, and no required
         // work left — admitted on-route chests may precede it.
         ObjectiveSite? passageSite = null;
-        bool readyForPassage = fk.DeferredRequiredChestCount == 0 && passageOpen && !inCombatNow && hoardResolved &&
+        bool readyForPassage = requiredFailure == null && deferredChests == 0 && passageOpen && !inCombatNow && hoardResolved &&
             requiredSites.Count == 0 && selectedCandidates.Count == 0;
-        PassageSearchExhausted = readyForPassage && useful == 0 && searchExhausted;
-        var blockedReason = readyForPassage && useful == 0 && passage == null
-            ? PassageSearchExhausted
-                ? "已完成地圖標記的出口探查，找不到尚可嘗試的燈籠。"
-                : DescribePassageBlock(evidence)
-            : useful != 0 ? null
-            : fk.DeferredRequiredChestCount > 0 ? "等待必要寶箱可交互或銀箱生命值條件。"
-            : fk.HoardProjection.SearchStatus == HoardSearchStatus.Blocked ? "找寶工作受阻，等待新的觀測或可達路線。"
-            : fk.HoardProjection.SearchStatus == HoardSearchStatus.Waiting ? "等待本層寶藏觀測。"
-            : null;
-        if (blockedReason != BlockedWorkReason)
+        bool harvestReady = useful == 0 && deferredChests == 0 && hoardResolved && requiredFailure == null;
+        if (readyForPassage && useful == 0 && passage == null)
         {
-            BlockedWorkReason = blockedReason;
+            if (searchExhausted)
+                requiredFailure = "已完成地圖標記的出口探查，找不到尚可嘗試的燈籠。";
+            else waiting = WaitFor.Passage;
+        }
+        else if (waiting == WaitFor.None && fk.HoardProjection.SearchStatus == HoardSearchStatus.Waiting)
+            waiting = fk.IntuitionUsePendingThisFloor ? WaitFor.Intuition : WaitFor.Hoard;
+
+        if (flatWork.Count == 0 && useful != 0)
+            requiredFailure = "仍有必要工作，但房間路線沒有可執行的目標。";
+        var blockedReason = flatWork.Count != 0 || inCombatNow ? null : requiredFailure ?? (waiting switch
+        {
+            WaitFor.SilverHealth => "等待生命值恢復到 85% 以開啟必要銀箱。",
+            WaitFor.Inventory => "等待必要寶箱的庫存空位或可用道具。",
+            WaitFor.Chest => "等待必要寶箱可交互。",
+            WaitFor.Passage => DescribePassageBlock(evidence),
+            WaitFor.Intuition => "等待感知道具結果。",
+            WaitFor.Hoard => "等待本層寶藏觀測。",
+            _ => null
+        });
+        if (blockedReason != _lastBlock)
+        {
+            _lastBlock = blockedReason;
             _record?.Invoke("floor-work-block", new { floor = dd->Floor, reason = blockedReason,
                 failed = _failedWorkKeys.Select(item => new { item.Key, reason = item.Value.Failure?.ToString() }).ToArray(),
                 observedPassagePoints = _observedPassageWork.ToArray() });
@@ -1021,12 +1092,7 @@ internal sealed class ObjectiveSiteDriver : IDisposable
 
         // Publish effective progress from the SELECTED work — quota and
         // passage are progression-only and never count as pending work.
-        fk.PendingWorkCount = useful;
-        fk.RequiredWorkRemaining = useful;
-        fk.PendingIntelWork = requiredSites.Exists(s => s.Kind == ObjectiveSiteKind.RoomProbe);
-        fk.PendingBandedWork = requiredSites.Exists(
-            s => s.Kind == ObjectiveSiteKind.BandedHoard);
-        fk.WorkDecisionInitialized = true;
+        Work = new(deferredChests, harvestReady, requiredFailure, waiting);
         _routeRebuilt = true;
         _routeState = evidenceState.ToString();
         _routeSource = fk.SelectionSource;
@@ -1081,11 +1147,11 @@ internal sealed class ObjectiveSiteDriver : IDisposable
     /// path from execution back to work truth. A late result updates its
     /// original floor work, never a different head or floor.</summary>
     private readonly record struct WorkFailure(ObjectiveSiteKind Kind, FailureKind? Failure,
-        FloorObjectEvidence? ActorObservation, NavigationRegionExhaustion? Exhaustion);
+        FloorObjectEvidence? ActorObservation, NavigationRegionExhaustion? Exhaustion, int Room, Vector3? Origin);
     private readonly Dictionary<string, WorkFailure> _failedWorkKeys = new(StringComparer.Ordinal);
     private readonly HashSet<string> _observedPassageWork = new(StringComparer.Ordinal);
     private NavBitmap? _navigationMap;
-    private int _failureOriginRoom = -1;
+    private readonly Sustained<int> _room = new(-1);
     private string? _hoardObservationResult;
     private PassageGoal? _selectedPassage;
 
@@ -1198,10 +1264,25 @@ internal sealed class ObjectiveSiteDriver : IDisposable
         return null;
     }
 
-    private void ExcludeFailedWork(List<ObjectiveSite> sites, Vector3 player, FloorObjectEvidenceSnapshot evidence)
+    private string? ExcludeFailedWork(List<ObjectiveSite> sites, Vector3 player,
+        FloorObjectEvidenceSnapshot evidence, FloorWorkPolicy policy)
     {
-        if (_failedWorkKeys.Count == 0) return;
+        if (_failedWorkKeys.Count == 0) return null;
+        string? blocked = null;
         sites.RemoveAll(site =>
+        {
+            if (!StillFailed(site)) return false;
+            if (site.Kind is ObjectiveSiteKind.BandedHoard or ObjectiveSiteKind.Hoard or ObjectiveSiteKind.HoardIndicator
+                or ObjectiveSiteKind.RoomProbe || policy.HarvestChests && site.Kind == ObjectiveSiteKind.ConfirmedChest)
+            {
+                var key = SiteKey(site);
+                blocked ??= $"必要工作 {key} 未完成（{_failedWorkKeys[key].Failure}）";
+            }
+            return true;
+        });
+        return blocked;
+
+        bool StillFailed(ObjectiveSite site)
         {
             var key = SiteKey(site);
             if (!_failedWorkKeys.TryGetValue(key, out var failure)) return false;
@@ -1214,23 +1295,23 @@ internal sealed class ObjectiveSiteDriver : IDisposable
                 if (site.Kind is not (ObjectiveSiteKind.ConfirmedChest or ObjectiveSiteKind.BandedHoard) ||
                     !evidence.Available) return true;
                 var current = ObserveChestTarget(site, evidence);
+                // Unloading the actor says nothing about whether a retry can succeed.
+                if (current == null) return true;
                 if (current?.GameObjectId == failure.ActorObservation?.GameObjectId &&
                     current?.Position == failure.ActorObservation?.Position &&
                     current?.IsTargetable == failure.ActorObservation?.IsTargetable) return true;
             }
             _failedWorkKeys.Remove(key);
             return false;
-        });
+        }
     }
 
     private string DescribePassageBlock(FloorObjectEvidenceSnapshot evidence)
     {
         if (!evidence.Available) return "等待出口物件觀測。";
-        if (_failedWorkKeys.Any(entry => entry.Value.Kind == ObjectiveSiteKind.Passage && entry.Value.Failure == FailureKind.PassageNoTransfer))
-            return "已踩過出口，但未確認轉層。等待出口狀態更新。";
-        if (_failedWorkKeys.Any(entry => entry.Value.Kind is (ObjectiveSiteKind.Passage or ObjectiveSiteKind.PassageSearch) &&
-                entry.Value.Failure == FailureKind.Unreachable))
-            return "出口或探查點不可達。等待新的可達位置或地形。";
+        foreach (var (key, failure) in _failedWorkKeys)
+            if (failure.Kind is ObjectiveSiteKind.Passage or ObjectiveSiteKind.PassageSearch)
+                return $"出口工作 {key} 未完成（{failure.Failure}），等待燈籠或地形更新。";
         return _observedPassageWork.Count > 0
             ? "已觀測指定出口區域，等待可用燈籠出現。"
             : "尚未觀測到可用燈籠或出口探查位置。";
@@ -1249,8 +1330,9 @@ internal sealed class ObjectiveSiteDriver : IDisposable
         var fk = _knowledge?.Floor;
         if (fk == null || fk.Generation != token.FloorGeneration)
             return;
-        if (!_attempts.TryGetValue(token.Key, out var latest) || latest != token.Attempt)
+        if (!_attempts.TryGetValue(token.Key, out var latest) || latest.Id != token.Attempt)
             return;
+        if (outcome is SiteWorkOutcome.Completed or SiteWorkOutcome.Failed) _attempts.Remove(token.Key);
         for (var i = 0; i < _sites.Count; i++)
             if (SiteKey(_sites[i]) == token.Key)
             {
@@ -1294,7 +1376,7 @@ internal sealed class ObjectiveSiteDriver : IDisposable
                     if (actor.GameObjectId == site.ActorId) { observation = actor; break; }
             if (site.Kind is (ObjectiveSiteKind.ConfirmedChest or ObjectiveSiteKind.BandedHoard) && evidence?.Available == true)
                 observation = ObserveChestTarget(site, evidence);
-            RejectWorkKey(token.Key, new(site.Kind, failure, observation, exhaustion));
+            RejectWorkKey(token.Key, new(site.Kind, failure, observation, exhaustion, _room.Current.Value, evidence?.PlayerPosition));
         }
         _routeDirty = true;
         if (Head is { } h && SiteKey(h) == token.Key)
@@ -1310,6 +1392,7 @@ internal sealed class ObjectiveSiteDriver : IDisposable
             Active = null;
         _sites.Clear();
         _routeWork.Clear();
+        _attempts.Clear();
         _failedWorkKeys.Clear();
         Head = null;
         _committedKey = "";

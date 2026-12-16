@@ -1,8 +1,8 @@
 using System.Numerics;
 using System.Threading;
-using DeepDungeon.MechanicGeometry;
+using PreEcho.Geometry;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 /// <summary>A destination or a positioning preference scoped to one encounter.</summary>
 public readonly record struct NavigationGoal(Vector3 Position, float Radius, ulong EncounterId = 0)
@@ -87,7 +87,8 @@ public sealed class NavigationPlanner
         var q = request;
         var encounter = q.Encounter;
         var identity = encounter?.EncounterId ?? 0;
-        EncounterRoute Empty(string reason) => new(identity, q.Now, EncounterRouteKind.NoRoute, [], 0, 0, 0, reason);
+        EncounterRoute Empty(string reason, NavigationPlanResult issue = NavigationPlanResult.Fault) =>
+            new(identity, q.Now, EncounterRouteKind.NoRoute, [], 0, 0, 0, reason) { PlanResult = issue };
         if (!float.IsFinite(q.Speed) || q.Speed <= 0 || !float.IsFinite(q.GoalRadius) || q.GoalRadius < 0
             || !float.IsFinite(q.Position.X) || !float.IsFinite(q.Position.Y)
             || !float.IsFinite(q.Goal.X) || !float.IsFinite(q.Goal.Y)) return Empty("invalid-navigation-request");
@@ -95,11 +96,12 @@ public sealed class NavigationPlanner
         if (!displacementKnown && (q.Observation is { MovementLocked: true } or { ForcedMovement: true }) ||
             encounter?.Hints?.HoldMovement(q.Now) == true)
         {
-            Solver = "hold"; Work = q.Observation?.MovementLocked == true || encounter?.Hints?.HoldMovement(q.Now) == true
+            Solver = "hold"; Work = encounter?.Hints?.AwaitingDisplacement == true ? "awaiting-displacement-timing"
+                : q.Observation?.MovementLocked == true || encounter?.Hints?.HoldMovement(q.Now) == true
                 ? "movement-locked" : "native-displacement";
             return new(identity, q.Now, EncounterRouteKind.Ready,
                 [new(q.Position, 0), new(q.Position, .1) { CommandVelocity = Vector2.Zero }], 0, 0, 0, Work)
-                { AllowCorrection = false };
+                { AllowCorrection = false, Complete = false };
         }
         INavigationGrid? grid = q.Map;
         if (encounter is { UsesDutyTerrain: true })
@@ -131,7 +133,7 @@ public sealed class NavigationPlanner
             Solver = "astar"; Work = "region-in-range";
             return new(identity, q.Now, EncounterRouteKind.Ready, [new(q.Position, 0)], 0, 0, 0, Work) { Timed = false };
         }
-        if (grid == null) { Solver = "none"; Work = "terrain-unavailable"; return Empty(Work); }
+        if (grid == null) { Solver = "none"; Work = "terrain-unavailable"; return Empty(Work, NavigationPlanResult.Unavailable); }
         var start = new Vector3(q.Position.X, 0, q.Position.Y);
         if (!NavigationGrid.CanOccupy(grid, start))
         {
@@ -156,12 +158,12 @@ public sealed class NavigationPlanner
             _reentryRoute = null;
             _rawPath.Clear();
             if (NavigationGrid.NearestStopXZ(grid, start, token, recoverySegment) is not { } nearest)
-                return Empty("terrain-no-reentry-stand");
+                return Empty("terrain-no-reentry-stand", NavigationPlanResult.NoPath);
             var destination = new Vector2(nearest.X, nearest.Z);
             _rawPath.Add(start); _rawPath.Add(nearest);
             return _reentryRoute = new(identity, q.Now, EncounterRouteKind.Ready,
                 [new(q.Position, 0), new(destination, Vector2.Distance(q.Position, destination) / q.Speed)],
-                0, 0, 0, Work) { Timed = false, Complete = false, AllowCorrection = false };
+                0, 0, 0, Work) { Timed = false, Complete = false, AllowCorrection = false, PlanResult = NavigationPlanResult.Reentry };
         }
         if (_reentryRoute != null)
         {
@@ -177,8 +179,11 @@ public sealed class NavigationPlanner
             if (!region.Holding && approach == null && !temporal)
             {
                 Solver = "astar";
-                Work = region.Unreachable ? "region-unreachable" : "region-search";
-                return Empty(Work);
+                Work = region.Unreachable ? "region-unreachable" :
+                    region.SearchProgress.Status == GridSearchStatus.Unavailable ? "region-unavailable" : "region-search";
+                return Empty(Work, region.Unreachable ? NavigationPlanResult.NoPath :
+                    region.SearchProgress.Status == GridSearchStatus.Unavailable
+                        ? NavigationPlanResult.Unavailable : NavigationPlanResult.Searching);
             }
             // With a hazard and no approach path yet the timed solver can still escape.
             var point = approach?.Points[^1];
@@ -207,11 +212,13 @@ public sealed class NavigationPlanner
             return new(identity, q.Now, EncounterRouteKind.Ready, [new(q.Position, 0), new(q.Position, .1)], 0, 0, 0, "astar-arrived") { Timed = false };
         if (ReferenceEquals(_lastSpatialGrid, grid.Topology) && _lastGoal == q.Goal && _lastGoalRadius == q.GoalRadius
             && ReferenceEquals(_lastPreparedPath, q.PreparedPath)
-            && q.Continuation is { Reason: "astar" } previous
+            && q.Continuation is { PlanResult: NavigationPlanResult.SpatialPath } previous
             && q.ContinuationIndex + 1 < previous.Points.Length)
         {
-            var next = previous.Points[q.ContinuationIndex + 1].Position;
-            if (grid.CanTraverse(start, new Vector3(next.X, 0, next.Y)))
+            var first = q.ContinuationIndex + 1;
+            var next = previous.Points[first].Position;
+            if (grid.CanTraverse(start, new Vector3(next.X, 0, next.Y)) ||
+                grid is INavigationBitmap && new SpatialPolyline(previous.Points).Join(grid, start, first) != null)
             { Work = "reuse"; return previous; }
         }
         _lastSpatialGrid = grid.Topology; _lastGoal = q.Goal; _lastGoalRadius = q.GoalRadius; _lastPreparedPath = q.PreparedPath;
@@ -221,7 +228,7 @@ public sealed class NavigationPlanner
             // The local topology or join changed. Reopen the region search so
             // a point-goal nearest-free substitution cannot become a valid stand.
             q.Region.Invalidate();
-            return Empty("region-path-disconnected");
+            return Empty("region-path-disconnected", NavigationPlanResult.Searching);
         }
         else if (q.AttackApproachTarget != 0)
         {
@@ -232,10 +239,16 @@ public sealed class NavigationPlanner
                 point => Math.Max(0, range.Distance(point, goal) - range.StoppingRadius));
             _spatial.Step(int.MaxValue, double.PositiveInfinity, token);
             token.ThrowIfCancellationRequested();
-            if (_spatial.Status != GridSearchStatus.Found) return Empty("attack-approach-unreachable");
+            if (_spatial.Status != GridSearchStatus.Found)
+                return _spatial.Status == GridSearchStatus.Exhausted
+                    ? Empty("attack-approach-unreachable", NavigationPlanResult.NoPath)
+                    : Empty("attack-approach-unavailable", NavigationPlanResult.Unavailable);
             _spatial.CopyPath(_path, _rawPath);
         }
-        else if (!GridAStar.TryFindPath(grid, start, goal, _path, _rawPath, _spatial, token)) return Empty("terrain-unreachable");
+        else if (!GridAStar.TryFindPath(grid, start, goal, _path, _rawPath, _spatial, token, out var searchStatus))
+            return searchStatus == GridSearchStatus.Exhausted
+                ? Empty("terrain-unreachable", NavigationPlanResult.NoPath)
+                : Empty("terrain-unavailable", NavigationPlanResult.Unavailable);
         var points = new List<EncounterRoutePoint> { new(q.Position, 0) };
         double seconds = 0;
         foreach (var point in _path)
@@ -248,10 +261,13 @@ public sealed class NavigationPlanner
         }
         var endpoint = points[^1].Position;
         var complete = range.HasArrived(new(endpoint.X, 0, endpoint.Y), goal);
-        if (points.Count == 1) return Empty("terrain-unreachable");
+        if (points.Count == 1) return Empty("terrain-unreachable", NavigationPlanResult.NoPath);
         bool approachOnly = q.AttackApproachTarget != 0;
         return new(identity, q.Now, EncounterRouteKind.Ready, points.ToArray(), 0, 0, 0, approachOnly ? "attack-approach" : "astar")
-        { Timed = false, Complete = complete, AllowCorrection = !approachOnly };
+        {
+            Timed = false, Complete = complete, AllowCorrection = !approachOnly,
+            PlanResult = approachOnly ? NavigationPlanResult.AttackApproach : NavigationPlanResult.SpatialPath
+        };
     }
 
     private bool TryUsePreparedPath(NavigationPath? route, INavigationGrid grid,
@@ -259,19 +275,12 @@ public sealed class NavigationPlanner
     {
         if (route is not { Points.Length: > 0 }
             || !range.HasArrived(route.Points[^1], goal)) return false;
-        // The player can have moved while the incremental search was running.
-        // Join the furthest visible point; keep the rest of the searched route.
-        int join = route.Points.Length - 1;
-        while (join >= 0 && !grid.CanTraverse(start, route.Points[join])) --join;
-        if (join < 0) return false;
-        var previous = start;
-        for (int i = join; i < route.Points.Length; ++i)
-        {
-            if (!grid.CanTraverse(previous, route.Points[i])) return false;
-            previous = route.Points[i];
-        }
+        if (route.Join(grid, start) is not { } join) return false;
+        for (int i = join.Next + 1; i < route.Points.Length; ++i)
+            if (!grid.CanTraverse(route.Points[i - 1], route.Points[i])) return false;
         _path.Clear(); _rawPath.Clear();
-        for (int i = join; i < route.Points.Length; ++i) _path.Add(route.Points[i]);
+        _path.Add(join.Aim);
+        for (int i = join.Next; i < route.Points.Length; ++i) _path.Add(route.Points[i]);
         _rawPath.AddRange(_path);
         return true;
     }
@@ -296,6 +305,23 @@ public sealed class NavigationPlanner
             return Vector2.DistanceSquared(observation.Position, launch.Position) <= reach * reach;
         }
         return true;
+    }
+
+    /// <summary>Resolve spatial progress at the observed position, both for a proposed handoff and for execution.</summary>
+    public static NavigationCommand Follow(NavigationFollower follower, in NavigationObservation observation,
+        INavigationGrid? terrain)
+    {
+        if (observation.MovementLocked || observation.ForcedMovement ||
+            terrain is not INavigationBitmap grid || follower.Plan is not
+            { Timed: false, PlanResult: NavigationPlanResult.SpatialPath or NavigationPlanResult.AttackApproach } route ||
+            follower.Index + 1 >= route.Points.Length)
+            return follower.Step(observation);
+
+        var player = observation.Position;
+        var line = new SpatialPolyline(route.Points);
+        if (line.Join(grid, new(player.X, 0, player.Y), follower.Index + 1) is not { } join)
+            return new(NavigationCommandKind.Replan, player);
+        return follower.Step(observation, join);
     }
 
     /// <summary>Check the next command against the latest movement constraints.</summary>
@@ -348,7 +374,7 @@ public sealed class NavigationPlanner
             terrain = arenaChanged ? null : new MechanicNavigationGrid(terrain.Topology, encounter);
         // A return from outside the grid can cross its boundary. The target
         // must still be standable in the latest terrain.
-        if (route.Reason == "terrain-reentry" && !arenaChanged)
+        if (route.PlanResult == NavigationPlanResult.Reentry && !arenaChanged)
             return terrain != null && NavigationGrid.CanStopAt(terrain, floorTo);
         if (terrain?.CanTraverse(floorFrom, floorTo) == false) return false;
         if (encounter == null) return true;

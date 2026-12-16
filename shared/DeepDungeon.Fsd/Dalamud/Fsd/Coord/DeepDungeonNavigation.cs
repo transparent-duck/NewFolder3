@@ -1,7 +1,7 @@
 using System.Numerics;
 using DeepDungeon.Fsd.Dalamud.Runtime.Navigation;
 using Gameplay.Dalamud.Navigation;
-using MasterPlayer.MechanicRuntime;
+using PreEcho;
 
 namespace DeepDungeon.Fsd.Dalamud.Coord;
 
@@ -13,10 +13,13 @@ internal static class DeepDungeonNavigation
         (stand, target, range, clearance) => CombatPositionNavigation.WithinAttackRange(stand, target, range,
             CombatPositionNavigation.CurrentYOffset, clearance));
 
-    internal static NavigationState NavigateToAttack(this NavigationSurface surface, ulong id, Vector3 target, Vector3 player, float range)
+    internal static NavigationReceipt NavigateToAttack(this NavigationSurface surface, ulong id, Vector3 target, Vector3 player, float range)
     {
         var ranges = DeepDungeon.Fsd.Core.CombatChaseRanges.ForAction(range);
-        return surface.StayInRegion(surface.AttackRegion!, id, target, player, ranges.Approach, ranges.Hold,
+        // In a threatened room, stop at the first legal line instead of
+        // spending the escape margin approaching a preferred shorter range.
+        float approach = surface.Escape == null ? ranges.Approach : ranges.Hold;
+        return surface.StayInRegion(surface.AttackRegion!, id, target, player, approach, ranges.Hold,
             CombatPositionNavigation.CurrentYOffset);
     }
 

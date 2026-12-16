@@ -3,21 +3,7 @@ using DeepDungeon.Fsd.Core;
 
 namespace DeepDungeon.Fsd.Runtime;
 
-public enum FsdStartScenario
-{
-    Farming,
-    ControlledSurvey
-}
-
-public sealed record FsdStartRequest(
-    int? StopAfterFloor = null,
-    int? DiagnosticStartFloor = null,
-    int? ResumeSlot = null,
-    bool HoldOnFailure = false,
-    FsdStartScenario? Scenario = null)
-{
-    public bool HoldAfterClear { get; init; }
-}
+public sealed record FsdStartRequest(int? Slot = null);
 
 public sealed record FsdFarmingRequest(
     FarmingMode Mode,
@@ -26,7 +12,7 @@ public sealed record FsdFarmingRequest(
     int Cycles,
     bool Infinite,
     FarmingTargets Targets,
-    FsdStartRequest? Checkpoint = null,
+    int? Slot = null,
     uint DungeonId = 4)
 {
     public bool ContinueOnFailure { get; init; }

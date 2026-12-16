@@ -1,6 +1,6 @@
-using DeepDungeon.MechanicGeometry;
+using PreEcho.Geometry;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 internal sealed class Pt30Encounter : EncounterModule
 {
@@ -30,7 +30,7 @@ internal sealed class Pt30Encounter : EncounterModule
             cast.BindImpact(Grip.Distance(cast.Location, cast.Rotation));
             var sign = cast.Action == 40551 ? 1 : -1;
             var facing = cast.Rotation + (sign * 70).Degrees();
-            var origin = EncounterChaseSequence.Position(context.Boss!).Quantized();
+            var origin = EncounterChaseSequence.Position(context.RequiredBoss).Quantized();
             _followup = new(Reach.Distance(origin, facing), cast.Finish.AddSeconds(7.5),
                 EncounterHazardKind.Impact, cast.Caster, true) { ActionId = cast.Action == 40551 ? 40552u : 40553u };
         }
@@ -41,17 +41,17 @@ internal sealed class Pt30Encounter : EncounterModule
         }
     }
 
-    protected override void Observe(EncounterContext context, MechanicFeedEvent signal, DateTime at)
+    protected override void Observe(EncounterContext context, EncounterEvent signal, DateTime at)
     {
         _chase.Observe(context, signal, at);
-        if (signal is MechanicEventPlayActionTimeline timeline && context.Actor(timeline.SourceId) is { OID: 0x460A } actor)
+        if (signal is ActorCue { Category: EncounterControlCategory.PlayActionTimeline } timeline && context.Actor(timeline.SourceId) is { OID: 0x460A } actor)
         {
-            if (timeline.TimelineId == 0x1E46)
+            if (timeline.Code == 0x1E46)
             {
                 if (_voids.Count == 0) _waveStarted = at;
                 _voids[timeline.SourceId] = new(new(timeline.SourceId, EncounterChaseSequence.Position(actor), Center, 4, 0, at), false);
             }
-            if (timeline.TimelineId == 0x1E3C) _voids.Remove(timeline.SourceId);
+            if (timeline.Code == 0x1E3C) _voids.Remove(timeline.SourceId);
         }
         if (signal is EncounterActorRemoved removed) _voids.Remove(removed.ActorId);
         if (signal is EncounterCastCancelled { ActionId: 40551 or 44927 or 40552 or 40553 }) _followup = null;

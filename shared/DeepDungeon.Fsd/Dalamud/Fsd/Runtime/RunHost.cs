@@ -19,7 +19,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime
 	public sealed class RunHost : IDisposable
 	{
 		private readonly FsdSettings _configuration;
-        private readonly MasterPlayer.MechanicRuntime.IEncounterSource _encounters;
+        private readonly PreEcho.IEncounterSource _encounters;
 
 		private RunContext? _context;
 
@@ -47,7 +47,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime
 
 		public RunHost(
 			FsdSettings configuration,
-            MasterPlayer.MechanicRuntime.IEncounterSource encounterSource,
+            PreEcho.IEncounterSource encounterSource,
 			DutyState dutyState,
 			NativeDeepDungeonLogMessageSource logMessageSource,
 			IFloorEvidenceObserver? floorEvidenceObserver = null,
@@ -140,28 +140,6 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime
 				_isFsdMode = false;
 			}
 
-			try
-			{
-				_floorController.CloseRunRecording("fsd-stopped", new
-				{
-					stopReason = reason, caller, details,
-					status = _context?.StatusLine, statusIsError = _context?.StatusIsError,
-					dutyCompletionObserved = _context?.DutyCompletionObserved,
-					playerAvailable = Service.LocalPlayer != null, playerDead = Service.LocalPlayer?.IsDead,
-					playerHp = Service.LocalPlayer?.CurrentHp,
-					inCombat = Service.Condition[global::Dalamud.Game.ClientState.Conditions.ConditionFlag.InCombat],
-					betweenAreas = Service.Condition[global::Dalamud.Game.ClientState.Conditions.ConditionFlag.BetweenAreas],
-					betweenAreas51 = Service.Condition[global::Dalamud.Game.ClientState.Conditions.ConditionFlag.BetweenAreas51],
-					scenario = _attachedScenario?.Name ?? string.Empty,
-					completedLoops = _multiLoopDriver?.CompletedLoops ?? 0,
-					targetLoops = _multiLoopDriver?.TargetLoops ?? 0,
-					infinite = _multiLoopDriver?.InfiniteLoop ?? false
-				});
-			}
-			catch (Exception ex)
-			{
-				try { Service.Log.Error($"[RunHost] Failed to close run recording while stopping FSD: {ex}"); } catch { }
-			}
 			try { _floorController.Dispose(); } catch { }
 			try { _exit.Dispose(); } catch { }
 			_inDutyControllersActive = false;
@@ -178,7 +156,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime
             _dutyObservationBlock = null;
 			if (!_dutyState.IsInDuty) DeepDungeonUi.CloseDeepDungeonEntryWindows();
 
-			Service.Log.Info("[RunHost] FSD stopped");
+			Service.Log.Info($"[RunHost] FSD stopped by {caller}: {reason}");
 		}
 
 		// ===== Update Loop =====
@@ -257,11 +235,6 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime
 				{
 					if (_context.StatusIsError)
 					{
-						_floorController.CloseRunRecording("fsd-scenario-error", new
-						{
-							scenario = _attachedScenario.Name,
-							status = _context.StatusLine ?? string.Empty
-						});
 						StopFsd();
 						return;
 					}
@@ -274,11 +247,6 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime
 						_context.StatusIsError = true;
 						_lastStatus = status;
 						_lastStatusIsError = true;
-						_floorController.CloseRunRecording("fsd-scenario-error", new
-						{
-							scenario = _attachedScenario.Name,
-							status
-						});
 						StopFsd();
 						return;
 					}
@@ -295,30 +263,12 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime
 							_context.StatusIsError = _multiLoopDriver.LastStopWasError;
 						}
 
-						_floorController.CloseRunRecording("fsd-final-loop-complete", new
-						{
-							scenario = _attachedScenario.Name,
-							completedLoops = _multiLoopDriver.CompletedLoops + 1,
-							targetLoops = _multiLoopDriver.TargetLoops,
-							infinite = _multiLoopDriver.InfiniteLoop,
-							stopReason,
-							stopWasError = _multiLoopDriver.LastStopWasError
-						});
 						StopFsd();
 					}
 					else if (_attachedScenario.ShouldLoop)
 					{
 						if (_attachedScenario.CountsAsCycle) _multiLoopDriver.IncrementLoop();
 						Service.Log.Info($"[RunHost] Loop complete. Progress: ({_multiLoopDriver.CompletedLoops}/{(_multiLoopDriver.InfiniteLoop ? "∞" : _multiLoopDriver.TargetLoops)})");
-
-						_floorController.CloseRunRecording(_attachedScenario.CountsAsCycle ? "fsd-loop-complete"
-                            : _attachedScenario.RecoversDutyFailure ? "fsd-restart-after-failure" : "fsd-floorset-continued", new
-						{
-							scenario = _attachedScenario.Name,
-							completedLoops = _multiLoopDriver.CompletedLoops,
-							targetLoops = _multiLoopDriver.TargetLoops,
-							infinite = _multiLoopDriver.InfiniteLoop
-						});
 
 						try { _attachedScenario.Dispose(); } catch { }
 						try { _floorController.Dispose(); } catch { }
@@ -405,19 +355,14 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime
 		{
 			try
 			{
-				_floorController.Update(framework);
+				_floorController.Update();
 			}
 			catch (Exception ex)
 			{
 				try { Service.Log.Error($"[RunHost] Floor controller error: {ex}"); } catch { }
-				return;
 			}
 		}
-
-			if (assistActive)
-				_floorController.TickCombatChannel(out _);
-
-		}
+	}
 
     private string? _dutyObservationBlock;
 
@@ -454,13 +399,6 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime
 		_context.StatusIsError = true;
 		_lastStatus = status;
 		_lastStatusIsError = true;
-		_floorController.CloseRunRecording("player-death-fatal", new
-		{
-			floor = _context.Duty.Floor,
-			dungeonId = _context.Duty.DungeonId,
-			phase = _floorController.CurrentPhase.ToString(),
-			status = _floorController.Status
-		});
 		try { _floorController.Dispose(); } catch { }
 		try { _exit.Dispose(); } catch { }
 		try { _context.Navigator.CancelAll(); } catch { }
@@ -625,7 +563,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime
 				}
 
 				attemptContext.MarkDutyCompleted();
-				_floorController.RecordReplayEvent("duty-completed", new {
+				attemptContext.RecordDiagnostic?.Invoke("duty-completed", new {
                     attemptGeneration, floor = attemptContext.Duty.Floor,
                     playerAvailable = player != null, playerHp = player?.CurrentHp,
                     inCombat = Service.Condition[global::Dalamud.Game.ClientState.Conditions.ConditionFlag.InCombat] });
@@ -745,20 +683,6 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime
 			context.StatusIsError = true;
 			_lastStatus = status;
 			_lastStatusIsError = true;
-			try
-			{
-				_floorController.CloseRunRecording("duty-wipe-fatal", new
-				{
-					floor = context.Duty.Floor,
-					dungeonId = context.Duty.DungeonId,
-					phase = _floorController.CurrentPhase.ToString(),
-					status = _floorController.Status
-				});
-			}
-			catch (Exception ex)
-			{
-				try { Service.Log.Error($"[RunHost] Failed to close run recording after DutyWiped: {ex}"); } catch { }
-			}
 			try { _floorController.Dispose(); } catch { }
 			try { _exit.Dispose(); } catch { }
 			try { context.Navigator.CancelAll(); } catch { }

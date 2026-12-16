@@ -1,6 +1,6 @@
-using DeepDungeon.MechanicGeometry;
+using PreEcho.Geometry;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 internal sealed class Pt40Encounter() : CastEncounter(new(-600, -300),
     new ArenaBoundsCustom([new Polygon(new(-600, -300), 16.777f, 64)]), new()
@@ -12,7 +12,7 @@ internal sealed class Pt40Encounter() : CastEncounter(new(-600, -300),
     protected override void CastStarted(EncounterContext context, in EncounterCast cast)
     {
         base.CastStarted(context, cast);
-        if (cast.Action == 42128) cast.BindKnockback(context.Player!, 21, DisplacementKind.AwayFromOrigin, originFollowsCaster: true);
+        if (cast.Action == 42128) cast.BindKnockback(context.LocalPlayer, 21, DisplacementKind.AwayFromOrigin, originFollowsCaster: true);
     }
 
     internal override EncounterPlanningSnapshot Capture(EncounterContext context) =>

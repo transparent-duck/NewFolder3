@@ -35,7 +35,26 @@ internal sealed partial class FloorExplorationController
     private bool CanSpendProgressionCurrentFloorItem() =>
         ProgressionItemPolicy.CanSpendOnCurrentFloor(_ctx.Duty.PassageOpen, UsedCurrentFloorProgressionItem());
 
-    internal unsafe bool UpdateProgressionItems(InstanceContentDeepDungeon* dd)
+    internal unsafe FloorCombatPlan ObserveCombat(InstanceContentDeepDungeon* dd)
+    {
+        if (UsesProgressionItemPolicy && DungeonId == 3 && Floor >= 81)
+        {
+            if (_pullStatusSample != ObjectEvidence.RefreshCount)
+            {
+                _pullStatusSample = ObjectEvidence.RefreshCount;
+                _steelSeconds = FloorItemExecutor.LocalStatusRemaining(SteelStatusId);
+            }
+            _ctx.OrthosPull = OrthosPullPolicy.Observe(dd->DeepDungeonStatusId, dd->DeepDungeonBanId,
+                dd->DeepDungeonDangerId, _steelSeconds, ObjectEvidence.Current?.UneiPresent == true);
+        }
+        if (_ctx.FarmingPlan?.ReusesSave != true)
+            _combatActionEvidence ??= new(_ctx.Encounters as Gameplay.Dalamud.Encounter.EncounterMechanicHost);
+        return FloorCombatPlan.Observe(_ctx, _chaseHelper.LastTarget?.GameObjectId ?? 0,
+            _coordRecoveryController?.BlockedAggroId ?? 0, _combatActionEvidence?.LastDirectDamage ?? default,
+            ObjectEvidence.Current);
+    }
+
+    internal unsafe bool UpdateProgressionItems(InstanceContentDeepDungeon* dd, in FloorCombatPlan combat)
     {
         if (!UsesProgressionItemPolicy || Kind != FloorRuntimeKind.Normal ||
             _phase is not (FloorPhase.FloorSetup or FloorPhase.FloorActive) ||
@@ -46,20 +65,10 @@ internal sealed partial class FloorExplorationController
         // cannot keep a stale request alive. Both combat channels read this same floor observation.
         bool waitingForProtection = _needsPullProtection;
         _needsPullProtection = false;
-        if (DungeonId == 3 && Floor >= 81)
-        {
-            if (_pullStatusSample != ObjectEvidence.RefreshCount)
-            {
-                _pullStatusSample = ObjectEvidence.RefreshCount;
-                _steelSeconds = FloorItemExecutor.LocalStatusRemaining(SteelStatusId);
-            }
-            _ctx.OrthosPull = OrthosPullPolicy.Observe(dd->DeepDungeonStatusId, dd->DeepDungeonBanId,
-                dd->DeepDungeonDangerId, _steelSeconds, ObjectEvidence.Current?.UneiPresent == true);
-        }
         if (AwaitingFloorClearRelease()) return true;
-        bool passageOpen = _ctx.Duty.PassageOpen;
+        bool passageOpen = combat.PassageOpen;
         // Flight must settle before a floor transition can retire its confirmation.
-        bool inCombat = Service.Condition[ConditionFlag.InCombat];
+        bool inCombat = combat.InCombat;
         bool beforeDeparture = passageOpen && !inCombat;
         if (ItemUse.Pending is { } pending)
             return pending.Purpose == FloorItemUsePurpose.Progression &&
@@ -77,7 +86,7 @@ internal sealed partial class FloorExplorationController
         bool lateOrthos = DungeonId == 3 && stage != ProgressionItemStage.Earlier;
         var pull = _ctx.OrthosPull;
         bool protectionRequested = pull.Restricted && (inCombat
-            ? CombatTargetingHelpers.PickExcludedAggroTarget(_ctx, static npc => OrthosPullPolicy.IsHeavyEnemy(npc.NameId)) != null
+            ? combat.NeedsProtection
             : !passageOpen && waitingForProtection);
         var next = FloorItemExecutor.NextFloorKind(dd);
         int remainingMobFloors = 0;
@@ -192,7 +201,7 @@ internal sealed partial class FloorExplorationController
         var trace = (snapshot, decision, dd->DeepDungeonStatusId, dd->DeepDungeonBanId, dd->DeepDungeonDangerId, clearStone, outcome);
         if (_lastProgressionItemTrace == trace && outcome != "dispatched") return;
         _lastProgressionItemTrace = trace;
-        RecordReplayEvent("progression-item-decision", new
+        RecordReplayEvent?.Invoke("progression-item-decision", new
         {
             floor = Floor,
             dungeonId = DungeonId,

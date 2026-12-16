@@ -21,7 +21,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="DeepDungeon.Fsd.Dalamud" />
     <ProjectReference Include="..\Native\FFXIVClientStructs.Expansion\FFXIVClientStructs.Expansion.csproj" />
-    <ProjectReference Include="..\MechanicRuntime\DeepDungeon.MechanicRuntime.csproj" />
+    <ProjectReference Include="..\MechanicRuntime\PreEcho.csproj" />
     <ProjectReference Include="..\..\..\third_party\OmenTools\OmenTools.csproj" />
   </ItemGroup>
   <ItemGroup>

@@ -1,6 +1,6 @@
-using DeepDungeon.MechanicGeometry;
+using PreEcho.Geometry;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 internal sealed class Pt80Encounter() : EncounterModule(new(-600, -300),
     new ArenaBoundsCustom([new Polygon(new(-600, -300), 19.5f, 40)]))
@@ -16,10 +16,10 @@ internal sealed class Pt80Encounter() : EncounterModule(new(-600, -300),
         if (cast.Action == 43472) cast.BindImpact(new SDCircle(cast.Location, 12));
     }
 
-    protected override void Observe(EncounterContext context, MechanicFeedEvent signal, DateTime time)
+    protected override void Observe(EncounterContext context, EncounterEvent signal, DateTime time)
     {
         if (signal is EncounterActorRemoved removed) _orbs.Remove(removed.ActorId);
-        if (signal is MechanicEventActionEffect { ActionType: 1, ActionId: 43795 or 44060 }) _shocks.TryDequeue(out _);
+        if (signal is ActionResolution { ActionType: 1, ActionId: 43795 or 44060 }) _shocks.TryDequeue(out _);
         if (signal is not EncounterActorSpawned { Actor.OID: 0x485E } spawn) return;
         var actor = spawn.Actor;
         _orbs[actor.EntityId] = new(actor.Position.X, actor.Position.Z);
@@ -45,7 +45,7 @@ internal sealed class Pt80Encounter() : EncounterModule(new(-600, -300),
         foreach (var shock in _shocks)
             if (!finalCast || shock.ActionId != 44060) hazards.Add(shock);
         bool doomed = false, hold = false;
-        foreach (var status in context.Player!.Statuses)
+        foreach (var status in context.LocalPlayer.Statuses.Span)
         {
             doomed |= status.Id == 4518;
             hold |= status is { Id: 4519, Extra: >= 6 };

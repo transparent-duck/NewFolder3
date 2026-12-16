@@ -1,6 +1,6 @@
 using System.Numerics;
 
-namespace DeepDungeon.MechanicPlanning;
+namespace PreEcho.Planning;
 
 // The solver sees an opaque branch state, a model and timed velocity controls.
 // Branch state includes the model's event cursor and accumulated assessment.

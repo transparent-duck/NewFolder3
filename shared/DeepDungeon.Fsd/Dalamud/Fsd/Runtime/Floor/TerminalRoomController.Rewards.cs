@@ -1,4 +1,4 @@
-using MasterPlayer.MechanicRuntime;
+using PreEcho;
 using Gameplay.Dalamud.World;
 using System;
 using System.Numerics;
@@ -64,7 +64,7 @@ internal sealed partial class TerminalRoomController
             _rewardEntityId = reward.EntityId;
             _rewardPosition = reward.Position;
             _rewardBoundAt = now;
-            RecordReplayEvent("result-reward-bound", new
+            RecordReplayEvent?.Invoke("result-reward-bound", new
             {
                 reward.GameObjectId, reward.EntityId, reward.BaseId, _rewardProfile.ItemId,
                 player = new { player.Position.X, player.Position.Y, player.Position.Z },
@@ -104,7 +104,7 @@ internal sealed partial class TerminalRoomController
             _navHelper.Cancel();
             Status = _ctx.StatusLine = $"{_ctx.Duty.Floor}層：等待領獎確認";
         }
-        RecordReplayEvent("result-reward-interaction", new
+        RecordReplayEvent?.Invoke("result-reward-interaction", new
         { reward.GameObjectId, reward.BaseId, _rewardProfile.ItemId, before, completionBefore, exitId, sent, failure });
     }
 
@@ -118,7 +118,7 @@ internal sealed partial class TerminalRoomController
         if (!_ctx.DutyFailureObserved && (inventoryReceived || rewardConsumed))
         {
             _resultOpened.Add(_rewardId);
-            RecordReplayEvent("result-reward-received", new
+            RecordReplayEvent?.Invoke("result-reward-received", new
             {
                 actorId = _rewardId, _rewardProfile.BaseId, _rewardProfile.ItemId,
                 before = _rewardCountBefore, after = countKnown ? (int?)count : null,
@@ -141,7 +141,7 @@ internal sealed partial class TerminalRoomController
         if (_rewardApproachStarted == default)
         {
             _rewardApproachStarted = now;
-            RecordReplayEvent("result-reward-approach", new
+            RecordReplayEvent?.Invoke("result-reward-approach", new
             {
                 floor = _ctx.Duty.Floor, dungeonId = _ctx.Duty.DungeonId,
                 player = new { position.X, position.Y, position.Z },
@@ -160,7 +160,7 @@ internal sealed partial class TerminalRoomController
         if (_atRewardRegion == default)
         {
             _atRewardRegion = now;
-            RecordReplayEvent("result-reward-region-arrived", new
+            RecordReplayEvent?.Invoke("result-reward-region-arrived", new
             {
                 player = new { position.X, position.Y, position.Z },
                 elapsedSeconds = (now - _rewardApproachStarted).TotalSeconds

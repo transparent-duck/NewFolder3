@@ -25,7 +25,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Helpers
 		public unsafe void Update(in DeepDungeonStateSnapshot state)
 		{
 			if (!_configuration.AutoUseRecoveryPotion ||
-                MasterPlayer.MechanicRuntime.MechanicExecutionState.ActionsBlocked) return;
+                PreEcho.MechanicExecutionState.ActionsBlocked) return;
 
 			var player = Service.LocalPlayer;
 			if (player == null || player.IsDead || player.MaxHp == 0) return;
@@ -89,7 +89,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Helpers
         private static bool HasDarkEcho(global::Dalamud.Game.ClientState.Statuses.StatusList statuses)
         {
             foreach (var status in statuses)
-                if (status.StatusId == MasterPlayer.MechanicRuntime.Pt99TargetPolicy.DarkStatusId) return true;
+                if (status.StatusId == PreEcho.Pt99TargetPolicy.DarkStatusId) return true;
             return false;
         }
 	}

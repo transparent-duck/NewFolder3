@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using MasterPlayer.MechanicRuntime;
+using PreEcho;
 
 namespace Gameplay.Dalamud.Encounter;
 
@@ -8,13 +8,13 @@ namespace Gameplay.Dalamud.Encounter;
 // categories at frame end would reorder casts, effects and director changes.
 internal sealed class EncounterEventBuffer
 {
-    private readonly List<MechanicFeedEvent> _events = [];
+    private readonly List<EncounterEvent> _events = [];
     private readonly object _gate = new();
     private (ushort Territory, ulong Player)? _world;
     private int _lost;
     public bool Faulted { get { lock (_gate) return _lost != 0; } }
 
-    public void Add(MechanicFeedEvent observation)
+    public void Add(EncounterEvent observation)
     {
         lock (_gate)
         {
@@ -24,7 +24,7 @@ internal sealed class EncounterEventBuffer
         }
     }
 
-    public MechanicFeedEvent[] Drain(ushort territory, ulong player)
+    public EncounterEvent[] Drain(ushort territory, ulong player)
     {
         lock (_gate)
         {

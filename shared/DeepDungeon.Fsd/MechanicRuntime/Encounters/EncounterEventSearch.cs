@@ -1,7 +1,7 @@
-using DeepDungeon.MechanicGeometry;
-using DeepDungeon.MechanicPlanning;
+using PreEcho.Geometry;
+using PreEcho.Planning;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 // Search at mechanic boundaries. Walking and waiting between boundaries are
 // still evaluated by the same simulator as a replayed or retained route.

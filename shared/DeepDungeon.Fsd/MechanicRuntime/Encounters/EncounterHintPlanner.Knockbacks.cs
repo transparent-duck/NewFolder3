@@ -1,8 +1,8 @@
 using System.Numerics;
 using System.Threading;
-using DeepDungeon.MechanicGeometry;
+using PreEcho.Geometry;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 public sealed partial class EncounterHintPlanner
 {

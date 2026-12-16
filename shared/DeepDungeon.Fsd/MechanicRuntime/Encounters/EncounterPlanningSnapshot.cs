@@ -1,8 +1,8 @@
 using System;
 using System.Numerics;
-using DeepDungeon.MechanicGeometry;
+using PreEcho.Geometry;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 /// <summary>Native-free planning contracts: immutable copies of world
 /// state for the encounter planner. No Actor/native pointers in records.</summary>
@@ -50,6 +50,7 @@ public readonly record struct EncounterHazard(ShapeDistance Shape, DateTime Acti
 public readonly record struct EncounterMovingCircle(ulong SourceId, WPos Position,
     WPos OrbitCenter, float Radius, float AngularVelocity, DateTime ObservedAt)
 {
+    public Vector2 PositionAt(DateTime time) => EncounterOrbit.Center(this, time, 0);
     // A linear mover occupies Position until its recorded departure time.
     public Vector2 LinearVelocity { get; init; }
 }
@@ -93,8 +94,7 @@ public sealed record EncounterPlanningSnapshot(ushort Territory, ulong Encounter
 
     public bool RequiresTimedPlanning => PositionGoal != null || Hazards.Length != 0 || MovingObstacles.Length != 0 || Knockbacks.Length != 0 ||
         Displacement != null || ChasingHazards.Length != 0 || PathMechanic != null ||
-        Hints is { Goals.Length: > 0 } or { StackGoals.Length: > 0 } or { KeepMoving: true }
-            or { Mode: not EncounterMovementMode.Normal };
+        Hints is { StackGoals.Length: > 0 } or { HasWalkConstraint: true };
 
     // Compare movement inputs, excluding position and targeting preferences.
     // A new frame alone does not mean the constraints have changed.
@@ -114,6 +114,8 @@ public sealed record EncounterPlanningSnapshot(ushort Territory, ulong Encounter
     public bool HasNewMovementEvents(EncounterPlanningSnapshot planned, DateTime now)
     {
         if (ReferenceEquals(this, planned)) return false;
+        if (Hints?.WalkLock != planned.Hints?.WalkLock ||
+            (Hints?.AwaitingDisplacement == true) != (planned.Hints?.AwaitingDisplacement == true)) return true;
         if (Pursuit is { } pursuit && (planned.Pursuit?.SourceId != pursuit.SourceId ||
             planned.Pursuit.MoveAt != pursuit.MoveAt || planned.Pursuit.DetonateAt != pursuit.DetonateAt)) return true;
         if (PositionGoal != planned.PositionGoal || !ReferenceEquals(Arena, planned.Arena) ||
@@ -137,7 +139,7 @@ public sealed record EncounterPlanningSnapshot(ushort Territory, ulong Encounter
         foreach (ref readonly var knockback in Knockbacks.AsSpan())
         {
             var source = knockback.Source;
-            if (source.Activation < now || source.Activation == DateTime.MaxValue) continue;
+            if (source.Activation == DateTime.MaxValue) continue;
             var found = false;
             foreach (ref readonly var previous in planned.Knockbacks.AsSpan())
             {
@@ -199,6 +201,7 @@ public sealed record EncounterPlanningSnapshot(ushort Territory, ulong Encounter
     private static bool SameMovementHints(EncounterHintState? current, EncounterHintState? previous) =>
         ReferenceEquals(current, previous) || current != null && previous != null &&
         current.Mode == previous.Mode && current.KeepMoving == previous.KeepMoving &&
+        current.WalkLock == previous.WalkLock && current.AwaitingDisplacement == previous.AwaitingDisplacement &&
         (current.Mode == EncounterMovementMode.Normal ||
             current.ModeActivation == previous.ModeActivation && current.ModeFinish == previous.ModeFinish) &&
         current.StackGoals.SequenceEqual(previous.StackGoals);

@@ -2,7 +2,7 @@ using System;
 using Gameplay.Dalamud.Movement;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.Game.UI;
-using MasterPlayer.MechanicRuntime;
+using PreEcho;
 
 namespace Gameplay.Dalamud.Encounter;
 

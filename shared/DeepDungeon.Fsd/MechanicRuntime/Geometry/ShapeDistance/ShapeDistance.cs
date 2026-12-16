@@ -1,4 +1,4 @@
-namespace DeepDungeon.MechanicGeometry;
+namespace PreEcho.Geometry;
 
 // shapes can be defined by distance from point to shape's border; distance is positive for points outside shape and negative for points inside shape
 // union is min, intersection is max

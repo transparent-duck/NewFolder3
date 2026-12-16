@@ -17,14 +17,14 @@ internal sealed class FloorItemExecutor : IDisposable
     private readonly ChatWatchers? _chatWatchers;
     private readonly Func<FloorPhase> _getPhase;
     private readonly Action<string, bool> _recordNative;
-    private readonly Action<string, object> RecordReplayEvent;
+    private readonly Action<string, object>? RecordReplayEvent;
     private FloorPhase _phase => _getPhase();
     private bool _disposed;
     public FloorItemUseSession Session { get; } = new();
     public PendingIntuitionState PendingIntuition { get; } = new();
 
     public FloorItemExecutor(RunContext context, PomanderManager pomanders, ChatWatchers? watchers,
-        Func<FloorPhase> getPhase, Action<string, bool> recordNative, Action<string, object> record)
+        Func<FloorPhase> getPhase, Action<string, bool> recordNative, Action<string, object>? record)
     {
         _ctx = context;
         _pomanderManager = pomanders;
@@ -161,7 +161,7 @@ internal sealed class FloorItemExecutor : IDisposable
                 intuitionAttemptId);
             Service.Log.Info(
                 $"[FloorPhase] Dispatched pomander slot {slotIndex} request ({reason}) on floor {dd->Floor}; awaiting confirmation");
-            RecordReplayEvent("floor-item-use-dispatched", new
+            RecordReplayEvent?.Invoke("floor-item-use-dispatched", new
             {
                 floor = dd->Floor,
                 kind = pending.Key.Kind.ToString(),
@@ -223,7 +223,7 @@ internal sealed class FloorItemExecutor : IDisposable
             0);
         Service.Log.Info(
             $"[FloorPhase] Dispatched stone {stoneId} request ({reason}) in dungeon {dd->DeepDungeonId} floor {dd->Floor}; awaiting confirmation");
-        RecordReplayEvent("floor-item-use-dispatched", new
+        RecordReplayEvent?.Invoke("floor-item-use-dispatched", new
         {
             floor = dd->Floor,
             kind = pending.Key.Kind.ToString(),
@@ -312,7 +312,7 @@ internal sealed class FloorItemExecutor : IDisposable
             return;
         Service.Log.Warning(
             $"[FloorPhase] Floor item request was not confirmed: {pending.Key.Kind} {pending.Key.ItemId}, attempt {pending.AttemptNumber}, reason={pending.Reason}, exhausted={exhausted}");
-        RecordReplayEvent("floor-item-use-unconfirmed", new
+        RecordReplayEvent?.Invoke("floor-item-use-unconfirmed", new
         {
             floor = dd->Floor,
             kind = pending.Key.Kind.ToString(),

@@ -1,4 +1,4 @@
-namespace DeepDungeon.MechanicGeometry;
+namespace PreEcho.Geometry;
 
 [SkipLocalsInit]
 public abstract class Shape

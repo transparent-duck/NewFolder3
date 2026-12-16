@@ -1,6 +1,6 @@
-using DeepDungeon.MechanicGeometry;
+using PreEcho.Geometry;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 internal sealed class Pt50Residence
 {

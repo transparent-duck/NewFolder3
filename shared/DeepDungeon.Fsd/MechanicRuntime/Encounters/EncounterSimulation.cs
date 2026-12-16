@@ -1,8 +1,8 @@
-using DeepDungeon.MechanicPlanning;
-using DeepDungeon.MechanicGeometry;
+using PreEcho.Planning;
+using PreEcho.Geometry;
 using System.Threading;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 // The live hint model behind the same search boundary used by the offline
 // harness. This owns mechanic state; the shared tree never reads AIHints.

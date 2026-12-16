@@ -1,8 +1,8 @@
 using System;
 using System.Numerics;
-using DeepDungeon.MechanicGeometry;
+using PreEcho.Geometry;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 /// <summary>Shared synchronous hint checks. Hits count violated navigation
 /// constraints, not damage. Chaser facts are not applied a second time.</summary>

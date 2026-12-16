@@ -1,6 +1,6 @@
-using DeepDungeon.MechanicGeometry;
+using PreEcho.Geometry;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 internal sealed class Pt70Encounter() : EncounterModule(new(-300, -300),
     new ArenaBoundsCustom([new Polygon(new(-300, -300), 10.0015f, 72)]))
@@ -23,7 +23,7 @@ internal sealed class Pt70Encounter() : EncounterModule(new(-300, -300),
             case >= 43407 and <= 43410 or >= 43412 and <= 43415: cast.BindImpact(Glower.Distance(cast.Location, cast.Rotation)); break;
             case >= 43419 and <= 43422 or >= 43424 and <= 43427: cast.BindImpact(Eye.Distance(cast.Location, cast.Rotation)); break;
             case 43429: cast.BindImpact(new SDCircle(cast.Location, 8)); break;
-            case 43431: cast.BindKnockback(context.Player!, 7, DisplacementKind.AwayFromOrigin); break;
+            case 43431: cast.BindKnockback(context.LocalPlayer, 7, DisplacementKind.AwayFromOrigin); break;
             case 43417:
                 _rings.Remove(cast.Caster);
                 cast.BindImpact(Halo.Distance(cast.Location, default));
@@ -37,7 +37,7 @@ internal sealed class Pt70Encounter() : EncounterModule(new(-300, -300),
         }
     }
 
-    protected override void Observe(EncounterContext context, MechanicFeedEvent signal, DateTime time)
+    protected override void Observe(EncounterContext context, EncounterEvent signal, DateTime time)
     {
         if (signal is EncounterActorSpawned { Actor.OID: 0x484D } spawn && _nextRing != default)
         {
@@ -50,7 +50,7 @@ internal sealed class Pt70Encounter() : EncounterModule(new(-300, -300),
             _nextRing = _nextRing.AddSeconds(2.5);
         }
         if (signal is EncounterActorRemoved removed) _rings.Remove(removed.ActorId);
-        if (signal is MechanicEventActionEffect { ActionType: 1, ActionId: >= 43433 and <= 43436 })
+        if (signal is ActionResolution { ActionType: 1, ActionId: >= 43433 and <= 43436 })
         {
             _swipes.TryDequeue(out _);
             _nextSwipe = time.AddSeconds(SwipeInterval);

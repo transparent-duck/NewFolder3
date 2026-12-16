@@ -13,28 +13,76 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor;
 internal sealed class CombatPositionRecoveryController(RunContext context, EnemyChaseHelper chase,
     RunFloorTelemetryTrace? telemetry, CombatActionEvidence actionEvidence, OrthosGroundPull groundPull,
     Action<string> setStatus,
-    Action<string, object> record)
+    Action<string, object>? record)
 {
     private ulong _id;
     private uint _entityId;
     private uint _hp;
     private bool _aggroObserved;
     private DateTime _lastUpdate;
-    private Vector3 _lastPosition;
-    private TimeSpan _stalledMovementTime;
-    private bool _recovering, _hadAttackOpportunity, _wasDriving;
+    private readonly TravelProgress _travel = new(0);
+    internal float StalledSeconds => (float)_attack.Eligible.TotalSeconds + _travel.StalledSeconds;
+    internal string WaitingFor => _pull != null ? "enemy-follow" :
+        BlockedAggroId != 0 ? "blocked-aggro" :
+        _attack.StartedAt != default ? "attack-progress" : "attack-position";
+    private bool _recovering;
     private int _failures;
     internal ulong BlockedAggroId { get; private set; }
     private CombatPullRegion? _pull;
+    private readonly Dictionary<ulong, CombatPullRegion.Miss> _pullMisses = new();
     private DateTime _nextPullCheck;
-    private TimeSpan _attackTime;
     private bool _suspended;
-    private DateTime _attackWindowStartedAt;
+    private AttackWindow _attack;
+
+    // One budget for lack of output at a usable stand. Selection explains
+    // what to recover at expiry, never whether the clock runs.
+    private struct AttackWindow
+    {
+        public DateTime StartedAt;
+        public TimeSpan Eligible;
+        public TimeSpan Selected;
+        private bool _ready;
+
+        public void Suspend() => _ready = false;
+
+        public void Observe(DateTime now, TimeSpan elapsed, bool ready, bool selected)
+        {
+            if (ready && StartedAt == default) StartedAt = now;
+            if (ready && _ready)
+            {
+                Eligible += elapsed;
+                if (selected) Selected += elapsed;
+            }
+            _ready = ready;
+        }
+    }
+
+    internal void ObserveOutput(NavigationSurface surface, ulong id)
+    {
+        // Productive fire pays for quota work. Only an actual hit on
+        // this enemy explains its position or resolves a blocked approach.
+        if (id != _id)
+        {
+            surface.PauseAttack();
+            return;
+        }
+        _attack = default;
+        _travel.ResetMotion();
+        BlockedAggroId = 0;
+        _pullMisses.Remove(id);
+        _pull = null;
+        if (_recovering)
+        {
+            record?.Invoke("sight-recovery-completed", new { targetId = id, reason = "direct-damage" });
+            surface.AttackRegion?.ClearRejected();
+            _recovering = false;
+        }
+    }
 
     internal void Suspend()
     {
         _suspended = true;
-        _hadAttackOpportunity = _wasDriving = false;
+        _attack.Suspend();
     }
 
     internal void ObserveTargetEngagement(NavigationSurface surface)
@@ -49,7 +97,7 @@ internal sealed class CombatPositionRecoveryController(RunContext context, Enemy
             FailTarget(surface, "target-disengaged", target.CurrentHp);
     }
 
-    internal NavOutcome Navigate(NavigationSurface surface, IBattleChara target, IBattleChara character,
+    internal ulong? Navigate(NavigationSurface surface, IBattleChara target, IBattleChara character,
         Vector3 targetPosition, float range, DateTime now)
     {
         var player = character.Position;
@@ -63,19 +111,27 @@ internal sealed class CombatPositionRecoveryController(RunContext context, Enemy
             _hp = target.CurrentHp;
             _aggroObserved = EnemyChaseHelper.IsAggroedToPlayer(_entityId);
             _lastUpdate = now;
-            _attackTime = _stalledMovementTime = default;
-            _recovering = _hadAttackOpportunity = _wasDriving = false;
-            _lastPosition = player;
-            _attackWindowStartedAt = default;
+            _attack = default;
+            _recovering = false;
+            _travel.ResetMotion();
         }
         if (_suspended)
         {
             _lastUpdate = now;
             _suspended = false;
             ObserveTargetEngagement(surface);
-            if (_id == 0) return NavOutcome.Pending;
+            if (_id == 0) return null;
         }
-        if (_pull is { } pull && pull.AppliesTo(surface.DutyTerrain, range, CombatPositionNavigation.CurrentYOffset))
+        var elapsed = TimeSpan.FromSeconds(Math.Clamp((now - _lastUpdate).TotalSeconds, 0, .5));
+        _lastUpdate = now;
+        bool needsSafety = surface.NeedsSafetyPlan;
+        bool Stalled(in NavigationReceipt r, float distance, bool pulling = false) =>
+            !needsSafety && r.OwnsMovement && !r.HazardIntervening && r.Status != NavigationStatus.Blocked &&
+            (r.Status == NavigationStatus.Unreachable || !pulling && r.Status == NavigationStatus.Failed ||
+             _travel.Measure(r, (float)elapsed.TotalSeconds, distance) >= CombatPositionPolicy.AttemptLimit.TotalSeconds);
+
+        if (_pull is { } pull && pull.AppliesTo(surface.DutyTerrain, range, CombatPositionNavigation.CurrentYOffset,
+            character.HitboxRadius, target.HitboxRadius))
         {
             // The projected pair is only a movement goal. Once the enemy follows,
             // ordinary attack navigation can re-evaluate the changed geometry even
@@ -92,64 +148,71 @@ internal sealed class CombatPositionRecoveryController(RunContext context, Enemy
             {
                 var move = surface.StayInRegion(pull.Goal, id, pull.Origin, player,
                     pull.SearchRadius, pull.SearchRadius, CombatPositionNavigation.CurrentYOffset);
-                _lastUpdate = now;
-                _wasDriving = _hadAttackOpportunity = false;
-                setStatus(pull.Goal.Unreachable || move == NavigationState.Failed
-                    ? $"已交戰，無可達引怪位置：{surface.Failure ?? "region-unreachable"}"
-                    : pull.Goal.Holding ? "已到引怪位置，等待敵人追上" : "引導敵人離開視線遮擋區");
-                return move == NavigationState.Moving ? NavOutcome.Moving : NavOutcome.Pending;
+                _attack.Suspend();
+                var destination = pull.Goal.Path is { Points.Length: > 0 } path ? path.Points[^1] : targetPosition;
+                if (!Stalled(move, Vector3.Distance(player, destination), pulling: true))
+                {
+                    setStatus(pull.Goal.Holding ? "已到引怪位置，等待敵人追上" : "引導敵人離開視線遮擋區");
+                    return id;
+                }
+                // Keep an actual negative result across the switch back to attack.
+                // Timeouts and missing observations do not prove that no stand exists.
+                if (move.Exhaustion is { } proof)
+                    _pullMisses[id] = pull.Exhausted(proof);
+                record?.Invoke("combat-pull-ended", new { targetId = id, clear, changed, player = Point(player),
+                    enemy = Point(targetPosition), reason = move.Exhaustion != null ? "exhausted" : "no-progress" });
+                surface.Cancel();
+                _pull = null;
+                _travel.ResetMotion();
+                return id;
             }
-            record("combat-pull-ended", new { targetId = id, clear, player = Point(player), enemy = Point(targetPosition) });
+            record?.Invoke("combat-pull-ended", new { targetId = id, clear, changed, player = Point(player), enemy = Point(targetPosition) });
         }
+        if (_pull != null) _travel.ResetMotion();
         _pull = null;
-        bool needsSafety = surface.NeedsSafetyPlan;
-        var state = surface.NavigateToAttack(id, targetPosition, player, range);
+        var receipt = surface.NavigateToAttack(id, targetPosition, player, range);
         var region = surface.AttackRegion ?? throw new InvalidOperationException("Floor attack region is unavailable.");
-        var elapsed = TimeSpan.FromSeconds(Math.Clamp((now - _lastUpdate).TotalSeconds, 0, .5));
-        _lastUpdate = now;
 
         var reply = actionEvidence.TakeReply(id);
         bool landed = reply is { SightRejected: false };
-        if (landed || target.CurrentHp < _hp)
+        bool damaged = target.CurrentHp < _hp;
+        if (_recovering && (landed || damaged))
         {
-            if (BlockedAggroId == id) BlockedAggroId = 0;
-            _attackTime = default;
-            _attackWindowStartedAt = default;
-            if (_recovering)
-            {
-                record("sight-recovery-completed", new { targetId = id, reason = landed ? "action-effect" : "target-hp-progress" });
-                _recovering = false;
-                region.ClearRejected();
-            }
+            record?.Invoke("sight-recovery-completed", new { targetId = id, reason = landed ? "action-effect" : "target-hp-progress" });
+            _recovering = false;
+            region.ClearRejected();
+        }
+        // A non-damaging debuff can prove sight, never sustained output.
+        if (damaged)
+        {
+            ObserveOutput(surface, id);
             elapsed = default;
         }
         _hp = target.CurrentHp;
-        if (region.Holding || Vector3.DistanceSquared(player, _lastPosition) > .04f)
-        {
-            _stalledMovementTime = default;
-            _lastPosition = player;
-        }
-        bool canAttack = region.Holding && target.IsTargetable && !needsSafety &&
-            !MasterPlayer.MechanicRuntime.MechanicExecutionState.ActionsBlocked &&
-            Service.TargetManager.Target?.GameObjectId == id;
-        if (canAttack)
-        {
-            if (_attackWindowStartedAt == default) _attackWindowStartedAt = now;
-            if (_hadAttackOpportunity) _attackTime += elapsed;
-        }
-        _hadAttackOpportunity = canAttack;
+        if (region.Holding)
+            _travel.ResetMotion();
+        var actual = Service.TargetManager.Target?.GameObjectId;
+        bool selected = actual == id;
+        bool ready = region.Holding && target.IsTargetable && !needsSafety &&
+            receipt.OwnsMovement && !receipt.HazardIntervening && receipt.Status != NavigationStatus.Blocked &&
+            !PreEcho.MechanicExecutionState.ActionsBlocked &&
+            !(context.Encounters.Read().LocalHazards?.Hints is { LockedFacing: not null } gaze && gaze.FacingExpire >= now);
+        _attack.Observe(now, elapsed, ready, selected);
         var attackLimit = _recovering ? TimeSpan.FromSeconds(6) : CombatPositionPolicy.UnknownNoProgressLimit;
         // A refusal belongs to the shot's original line, even if another
         // position or enemy has been selected by the time it arrives.
-        var rejected = reply is { SightRejected: true } denial && denial.Action.At >= _attackWindowStartedAt &&
+        var rejected = reply is { SightRejected: true } denial && denial.Action.At >= _attack.StartedAt &&
             denial.Action.Target == targetPosition &&
-            MasterPlayer.MechanicRuntime.NavigationRange.Point.Contains(denial.Action.Origin, player);
-        if (canAttack && (rejected || _attackTime >= attackLimit))
+            PreEcho.NavigationRange.Point.Contains(denial.Action.Origin, player);
+        // A brief target change must neither restart the wait nor by
+        // itself classify a long dry spell as a selection conflict.
+        bool heldTarget = _attack.Selected > _attack.Eligible - _attack.Selected;
+        if (ready && (rejected || heldTarget && _attack.Eligible >= attackLimit))
         {
             if (rejected)
             {
                 var sent = reply!.Value.Action;
-                record("combat-sight-rejected", new { targetId = id, sent.ActionId, sent.Sequence, sent.At,
+                record?.Invoke("combat-sight-rejected", new { targetId = id, sent.ActionId, sent.Sequence, sent.At,
                     message = 562, player = Point(sent.Origin), enemy = Point(sent.Target) });
             }
             else if (!_recovering)
@@ -157,29 +220,51 @@ internal sealed class CombatPositionRecoveryController(RunContext context, Enemy
                 RecordStalledAttack(target, player, region.Holding, now);
                 telemetry?.ObserveStalledEngageRecoveryStarted();
             }
-            record(_recovering ? "sight-recovery-position-rejected" : "sight-recovery-started",
+            record?.Invoke(_recovering ? "sight-recovery-position-rejected" : "sight-recovery-started",
                 new { targetId = id, reason = rejected ? "server-sight" : "no-target-progress", failures = _failures });
             _recovering = true;
-            _attackTime = default;
-            _attackWindowStartedAt = default;
-            _hadAttackOpportunity = false;
+            _attack = default;
             region.Reject(rejected ? reply!.Value.Action.Origin : player);
-            return NavOutcome.Pending;
+            return id;
         }
 
-        bool driving = state == NavigationState.Moving && surface.InputEnabled && !needsSafety;
-        if (driving && _wasDriving) _stalledMovementTime += elapsed;
-        _wasDriving = driving;
-        bool stalledMovement = driving && _stalledMovementTime >= CombatPositionPolicy.AttemptLimit;
-        if (!needsSafety && (region.Unreachable || state == NavigationState.Failed || stalledMovement))
+        if (ready && _attack.Eligible >= CombatPositionPolicy.UnknownNoProgressLimit)
         {
-            var reason = region.Unreachable ? "no-reachable-standing-position"
-                : surface.Failure ?? "combat-position-no-progress";
+            // Selection did not stick. Changing stands cannot fix that. Do
+            // not initiate another pull while an existing enemy has aggro.
+            bool engaged = Service.Condition[ConditionFlag.InCombat] || EnemyChaseHelper.ReadAggro(_entityId) != false;
+            if (BlockedAggroId != id)
+            {
+                RecordStalledAttack(target, player, region.Holding, now);
+                Service.Log.Warning($"[FSD] No target progress at attack stand. Wanted {id}, observed {actual}, engaged={engaged}.");
+            }
+            if (!engaged)
+            {
+                FailTarget(surface, "selection-not-confirmed", _hp);
+                return null;
+            }
+            BlockedAggroId = id;
+            _attack = default;
+            setStatus("無法維持選中目標，優先處理其他可攻擊的仇恨目標。");
+            return id;
+        }
+
+        if (!region.Holding && Stalled(receipt, Vector3.Distance(player, targetPosition)))
+        {
+            var reason = receipt.Status switch
+            {
+                NavigationStatus.Unreachable => "no-reachable-standing-position",
+                NavigationStatus.Unavailable => "combat-observation-unavailable",
+                NavigationStatus.Planning => "combat-search-no-progress",
+                NavigationStatus.NoPath => "combat-no-path",
+                _ => receipt.FailureReason ?? "combat-position-no-progress"
+            };
             if (!EnemyChaseHelper.IsAggroedToPlayer(_entityId))
             {
-                if (region.Exhaustion is { } exhausted)
-                    groundPull.Remember(id, targetPosition, range, exhausted);
-                return FailTarget(surface, reason, _hp);
+                if (receipt.Exhaustion is { } exhausted)
+                    groundPull.Remember(id, range, exhausted);
+                FailTarget(surface, reason, _hp);
+                return null;
             }
 
             var status = $"已交戰，等待可攻擊站位：{reason}";
@@ -187,28 +272,42 @@ internal sealed class CombatPositionRecoveryController(RunContext context, Enemy
             {
                 BlockedAggroId = id;
                 _failures++;
-                record("combat-position-blocked", new { targetId = id, reason, hp = _hp, failures = _failures });
+                record?.Invoke("combat-position-blocked", new { targetId = id, reason, hp = _hp, failures = _failures });
             }
-            if (region.Unreachable && surface.DutyTerrain is { } terrain &&
-                CombatPositionNavigation.Sight(player, targetPosition, out _) == CombatSight.Blocked)
+            if (receipt.Exhaustion != null && surface.DutyTerrain is { } terrain)
             {
-                _pull = new(terrain, targetPosition, character.HitboxRadius, target.HitboxRadius,
-                    range, CombatPositionNavigation.CurrentYOffset);
+                var offset = CombatPositionNavigation.CurrentYOffset;
+                if (_pullMisses.TryGetValue(id, out var miss))
+                {
+                    if (miss.AppliesTo(terrain, player, targetPosition, offset, range, character.HitboxRadius, target.HitboxRadius))
+                    {
+                        setStatus("已交戰，攻擊與拖怪站位均已搜完，等待敵人移動或地形改變");
+                        return id;
+                    }
+                    _pullMisses.Remove(id);
+                }
+                if (CombatPositionNavigation.Sight(player, targetPosition, out _) != CombatSight.Blocked)
+                {
+                    setStatus(status);
+                    return id;
+                }
+                _pull = new(terrain, targetPosition, character.HitboxRadius, target.HitboxRadius, range, offset);
+                _travel.ResetMotion();
                 _nextPullCheck = default;
-                record("combat-pull-started", new { targetId = id, player = Point(player), enemy = Point(targetPosition),
+                record?.Invoke("combat-pull-started", new { targetId = id, player = Point(player), enemy = Point(targetPosition),
                     playerRadius = character.HitboxRadius, enemyRadius = target.HitboxRadius,
                     _pull.Separation, region.SearchProgress.Expanded, offset = CombatPositionNavigation.CurrentYOffset });
             }
-            if (stalledMovement)
+            if (receipt.Status != NavigationStatus.Unreachable)
             {
-                _stalledMovementTime = default;
+                _travel.ResetMotion();
                 surface.CancelAttack(id);
             }
             setStatus(status);
-            return NavOutcome.Pending;
+            return id;
         }
-        if (BlockedAggroId == id && state == NavigationState.Arrived) BlockedAggroId = 0;
-        return state == NavigationState.Arrived ? NavOutcome.Arrived : NavOutcome.Moving;
+
+        return id;
     }
 
     private static object Point(Vector3 p) => new { p.X, p.Y, p.Z };
@@ -218,11 +317,13 @@ internal sealed class CombatPositionRecoveryController(RunContext context, Enemy
         try
         {
             var position = target.Position;
-            record("combat-attack-no-progress", new
+            record?.Invoke("combat-attack-no-progress", new
             {
                 floor = context.Duty.Floor,
                 observedAtUtc = now,
-                attackWindowStartedAtUtc = _attackWindowStartedAt,
+                attackWindowStartedAtUtc = _attack.StartedAt,
+                eligibleSeconds = _attack.Eligible.TotalSeconds,
+                selectedSeconds = _attack.Selected.TotalSeconds,
                 inCombat = Service.Condition[ConditionFlag.InCombat],
                 fsdTargetId = target.GameObjectId,
                 fsdTargetEntityId = target.EntityId,
@@ -233,7 +334,7 @@ internal sealed class CombatPositionRecoveryController(RunContext context, Enemy
                 holding,
                 playerPosition = new { player.X, player.Y, player.Z },
                 targetPosition = new { position.X, position.Y, position.Z },
-                native = actionEvidence.Snapshot(_attackWindowStartedAt),
+                native = actionEvidence.Snapshot(_attack.StartedAt),
             });
         }
         catch (Exception ex)
@@ -242,23 +343,21 @@ internal sealed class CombatPositionRecoveryController(RunContext context, Enemy
         }
     }
 
-    private NavOutcome FailTarget(NavigationSurface surface, string reason, uint hp)
+    private void FailTarget(NavigationSurface surface, string reason, uint hp)
     {
         var id = _id;
         _failures++;
-        record("clearing-target-deprioritized", new { targetId = id, reason, hp,
+        record?.Invoke("clearing-target-deprioritized", new { targetId = id, reason, hp,
             failures = _failures });
         if (BlockedAggroId == id) BlockedAggroId = 0;
         context.SuppressCombatTarget(id);
         chase.ReleaseTarget(id);
-        context.ClearingTargetId = null;
         if (_pull?.Goal.TargetId == id) surface.Cancel();
         else surface.CancelAttack(id);
         _pull = null;
         _id = 0;
-        _attackWindowStartedAt = default;
-        setStatus("Switching target after combat position recovery failed");
-        return NavOutcome.Pending;
+        _attack = default;
+        setStatus($"暫時改選其他目標（{reason}）");
     }
 
 }

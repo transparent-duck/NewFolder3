@@ -29,7 +29,7 @@ internal sealed class FloorSurveyController : IDisposable
     private readonly Func<FloorPhase> _getPhase;
     private readonly Func<bool> _readNativeIntuition;
     private readonly Action<string> _setStatus;
-    private readonly Action<string, object> RecordReplayEvent;
+    private readonly Action<string, object>? RecordReplayEvent;
     private readonly Action<string> RequestPlanRefresh;
     private bool _disposed;
     private bool _nativeIntuitionActive => _readNativeIntuition();
@@ -38,7 +38,7 @@ internal sealed class FloorSurveyController : IDisposable
         DateTime readyAtUtc, NormalFloorGraphSnapshot? graph, FloorObjectEvidenceTracker evidence,
         FloorItemExecutor items, RunContext context, PomanderManager pomanders,
         ChatWatchers? watchers, Func<FloorPhase> getPhase, Func<bool> readNativeIntuition, Action<string> setStatus,
-        Action<string, object> record, Action<string> requestRefresh)
+        Action<string, object>? record, Action<string> requestRefresh)
     {
         _generation = generation; _dungeonId = dungeonId; _floor = floor; _isNormal = isNormal;
         _readyAtUtc = readyAtUtc; _normalGraph = graph; _objectEvidence = evidence; _items = items;
@@ -391,7 +391,7 @@ internal sealed class FloorSurveyController : IDisposable
     	NaturalRevealConfirmed = false;
     	NaturalJointScanComplete = false;
     	_chatWatchers?.MarkSightAttemptedThisFloor();
-    	RecordReplayEvent("external-reveal-pending", new
+        RecordReplayEvent?.Invoke("external-reveal-pending", new
     	{
     		floor = _floor,
     		revealSource = decision.Resource.ToString()
@@ -557,7 +557,7 @@ internal sealed class FloorSurveyController : IDisposable
 
     	NaturalJointScanComplete = true;
     	EvidenceSession?.ObserveResearchJointScanComplete();
-    	RecordReplayEvent("natural-joint-scan-complete", new
+        RecordReplayEvent?.Invoke("natural-joint-scan-complete", new
     	{
     		floor = dd->Floor,
     		revealSource = NaturalRevealResource.ToString(),
@@ -772,7 +772,7 @@ internal sealed class FloorSurveyController : IDisposable
     			$"[FloorPhase] Inherited Intuition protocol anomaly on floor {_floor}: {decision.Source}.");
     	}
 
-    	RecordReplayEvent("inherited-intuition-resolved", new
+        RecordReplayEvent?.Invoke("inherited-intuition-resolved", new
     	{
     		floor = _floor,
     		floorGeneration = _generation,

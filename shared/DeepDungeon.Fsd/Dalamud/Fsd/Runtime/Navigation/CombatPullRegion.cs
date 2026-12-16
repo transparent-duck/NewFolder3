@@ -1,6 +1,6 @@
 using System.Numerics;
 using DeepDungeon.Fsd.Core;
-using MasterPlayer.MechanicRuntime;
+using PreEcho;
 
 namespace DeepDungeon.Fsd.Dalamud.Runtime.Navigation;
 
@@ -12,6 +12,19 @@ internal sealed class CombatPullRegion
     // Observed initial stop after pursuing a stationary player, measured
     // edge to edge. The current gap may still include the entire chase.
     private const float PursuitStopGap = 2f;
+    // The goal is reset on navigation handoff. Keep only the search evidence
+    // and the two extra inputs to the predicted stopping geometry.
+    internal readonly record struct Miss(NavigationRegionExhaustion Area, float Hold, float Separation)
+    {
+        internal bool AppliesTo(INavigationGrid map, Vector3 player, Vector3 enemy, float offset,
+            float range, float playerRadius, float enemyRadius) =>
+            Hold == CombatChaseRanges.ForAction(range).Hold &&
+            Separation == playerRadius + enemyRadius + PursuitStopGap &&
+            Area.AppliesTo(map, player, enemy, offset);
+    }
+
+    internal Miss Exhausted(NavigationRegionExhaustion area) => new(area, _holdRange, Separation);
+
     private readonly INavigationGrid _terrain;
     private readonly float _holdRange;
     private readonly float _offset;
@@ -31,16 +44,16 @@ internal sealed class CombatPullRegion
         SearchRadius = new Vector2(terrain.Width, terrain.Height).Length() *
             Vector3.Distance(terrain.GridToWorld(0, 0), terrain.GridToWorld(1, 0));
         Goal = new((map, seed) => CombatPositionNavigation.BitmapGroundPoint(map, seed),
-            (stand, _, _, margin) => CanPullTo(stand, margin, out _));
+            (stand, _, _, margin) => CanPullTo(stand, margin));
     }
 
-    internal bool AppliesTo(INavigationGrid? terrain, float range, float offset) =>
+    internal bool AppliesTo(INavigationGrid? terrain, float range, float offset, float playerRadius, float enemyRadius) =>
+        Separation == playerRadius + enemyRadius + PursuitStopGap &&
         ReferenceEquals(terrain?.Topology, _terrain.Topology) &&
         CombatChaseRanges.ForAction(range).Hold == _holdRange && offset == _offset;
 
-    internal bool? CanPullTo(Vector3 stand, float margin, out Vector3 projected)
+    private bool? CanPullTo(Vector3 stand, float margin)
     {
-        projected = default;
         var inward = new Vector2(Origin.X - stand.X, Origin.Z - stand.Z);
         float distance = inward.Length();
         if (distance <= Separation + NavigationRange.MovementTolerance) return false;
@@ -48,7 +61,6 @@ internal sealed class CombatPullRegion
         var seed = stand + new Vector3(delta.X, 0, delta.Y);
         if (!_terrain.CanTraverse(stand, seed)) return false;
         if (CombatPositionNavigation.BitmapGroundPoint(_terrain, seed) is not { } ground) return null;
-        projected = ground;
         return CombatPositionNavigation.CheckAttack(stand, ground, _holdRange, _offset, margin, margin).AvailableResult;
     }
 }

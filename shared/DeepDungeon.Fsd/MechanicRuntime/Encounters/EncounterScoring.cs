@@ -1,5 +1,5 @@
-using DeepDungeon.MechanicPlanning;
-namespace MasterPlayer.MechanicRuntime;
+using PreEcho.Planning;
+namespace PreEcho;
 
 internal static class EncounterScoring
 {
@@ -30,15 +30,9 @@ internal static class EncounterScoring
     public static float GoalCost(in EncounterRouteRequest request, Vector2 point, bool lowerBound = false)
     {
         var cost = GoalDistance(request, point, lowerBound) / request.Speed;
-        var offset = new DeepDungeon.MechanicGeometry.WPos(point.X, point.Y) - request.Snapshot.ArenaCenter;
+        var offset = new PreEcho.Geometry.WPos(point.X, point.Y) - request.Snapshot.ArenaCenter;
         if (!request.Snapshot.Arena.Contains(offset))
             cost += (offset - request.Snapshot.Arena.ClampToBounds(offset)).Length() / request.Speed;
-        if (request.Snapshot.PositionGoal == null && request.Snapshot.Hints is { } hints)
-            foreach (var goal in hints.Goals)
-            {
-                var value = goal(new(point.X, point.Y));
-                if (float.IsFinite(value)) cost -= value;
-            }
         return cost;
     }
     public static PlanScore StaticScore(in EncounterRouteRequest request, Vector2 endpoint,

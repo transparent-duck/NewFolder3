@@ -2,7 +2,7 @@ using System.Numerics;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
-using MasterPlayer.MechanicRuntime;
+using PreEcho;
 
 namespace Gameplay.Dalamud.Navigation;
 
@@ -22,6 +22,15 @@ public sealed partial class NavigationSurface
     private readonly NavigationPlanner _backgroundPlanner = new();
     private int _backgroundGeneration = -1;
     private PendingPlan? _pendingPlan;
+    private (NavigationPlanResult Result, long Id, string? Reason) _failure;
+    // One immutable XZ bitmap query, scoped to this surface. Resolve only
+    // exact repeats. Even a sub-cell move can change the final direct segment.
+    private readonly record struct FixedMiss(INavigationBitmap Map, Vector2 Start, Vector2 Goal, float Radius)
+    {
+        internal bool Matches(INavigationGrid? map, Vector2 start, Vector2 goal, float radius) =>
+            ReferenceEquals(Map, map) && Start == start && Goal == goal && Radius == radius;
+    }
+    private FixedMiss? _fixedMiss;
     private Vector2? _lastAttackApproachGoal;
     private INavigationGrid? _observedMap;
     private INavigationGrid? _currentTerrain;
@@ -38,6 +47,8 @@ public sealed partial class NavigationSurface
     private void InvalidatePlanning(DateTime nextReplan)
     {
         CancelPendingPlan(nextReplan);
+        _fixedMiss = null;
+        _failure = default;
         _lastAttackApproachGoal = null;
         _regionPlanner.Reset();
         _rawPath = [];
@@ -121,7 +132,7 @@ public sealed partial class NavigationSurface
                 AdoptPlan(pending.Id, pending.Request, result);
             else if (decision != "request-replaced")
             {
-                _failure = decision;
+                _failure = (NavigationPlanResult.Searching, pending.Id, decision);
                 _nextReplan = now;
                 if (decision == "displacement-changed") DropRoute();
             }
@@ -133,7 +144,7 @@ public sealed partial class NavigationSurface
         catch (Exception ex)
         {
             if (pending.Generation == _generation) PlanFault(pending.Id, pending.Request, ex);
-            else _record("navigation-plan-fault", new { planId = pending.Id, error = ex.ToString() });
+            else ReportPlanFault(pending.Id, ex);
         }
     }
 
@@ -154,9 +165,10 @@ public sealed partial class NavigationSurface
 
         var follower = _follower.CopyForPrediction();
         follower.Adopt(route);
-        var command = follower.Step(_observed);
+        var command = NavigationPlanner.Follow(follower, _observed, terrain);
         if (command.Kind == NavigationCommandKind.Replan)
-            return route.ReplanAtEnd ? "escape-prefix-ended" : "mechanic-handoff-passed";
+            return !route.Timed ? "route-start-changed" :
+                route.ReplanAtEnd ? "escape-prefix-ended" : "mechanic-handoff-passed";
         var plannedSnapshot = ReferenceEquals(route, _route) ? _routeSnapshot : request.Encounter;
         if (!NavigationPlanner.CanStart(route, _observed, command, snapshot, terrain, speed, ReplanInterval.TotalSeconds, plannedSnapshot))
             return "route-start-changed";
@@ -182,17 +194,23 @@ public sealed partial class NavigationSurface
         var route = result.Route;
         // The approach and the precise search belong to the same attack claim.
         // A search still in progress does not revoke an already safe approach.
-        if (request.Region != null && _route is { Reason: "attack-approach" } &&
-            route.Reason is "region-search" or "region-path-disconnected") return;
+        if (request.Region != null && _route is { PlanResult: NavigationPlanResult.AttackApproach } &&
+            route.PlanResult == NavigationPlanResult.Searching) return;
         _planDiagnostics = result.Diagnostics;
         _rawPath = result.RawPath;
         if (route.Kind != EncounterRouteKind.Ready)
         {
-            _failure = route.Reason;
+            if (_route == null && route.PlanResult == NavigationPlanResult.NoPath &&
+                request is { Map: INavigationBitmap bitmap, Encounter: null, Region: null,
+                    PreparedPath: null, AttackApproachTarget: 0 })
+                _fixedMiss = new(bitmap, request.Position, request.Goal, request.GoalRadius);
+            _failure = (route.PlanResult == NavigationPlanResult.None ? NavigationPlanResult.Fault : route.PlanResult,
+                id, route.Reason);
             if (request.Region != null || request.Encounter is { UsesDutyTerrain: true }) DropRoute();
             return;
         }
-        _failure = null;
+        _fixedMiss = null;
+        _failure = default;
         _currentTerrain = result.Terrain;
         if (!ReferenceEquals(_route, route))
         {
@@ -217,9 +235,17 @@ public sealed partial class NavigationSurface
 
     private void PlanFault(long id, in NavigationRequest request, Exception error)
     {
-        _failure = error.Message;
+        _failure = (NavigationPlanResult.Fault, id, error.Message);
         if (request.Region != null || request.Encounter is { UsesDutyTerrain: true }) DropRoute();
-        _record("navigation-plan-fault", new { planId = id, error = error.ToString() });
+        ReportPlanFault(id, error);
+    }
+
+    private void ReportPlanFault(long id, Exception error)
+    {
+        if (_record == null)
+            Service.Log.Error(error, $"[Navigation] Plan {id} failed.");
+        else
+            _record("navigation-plan-fault", new { planId = id, error = error.ToString() });
     }
 
     private void DrainOnDispose()

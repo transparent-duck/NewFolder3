@@ -1,4 +1,4 @@
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 // Auto is the game policy. Offline callers can select a solver while retaining
 // the same hint model, continuation management, evaluation and route contract.

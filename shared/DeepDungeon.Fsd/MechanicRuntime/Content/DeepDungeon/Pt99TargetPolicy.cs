@@ -1,4 +1,4 @@
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 public enum Pt99TargetKind { WaitForColor, Grief, Eater, Minion, WaitForBalance, Finished, WaitForBossState }
 

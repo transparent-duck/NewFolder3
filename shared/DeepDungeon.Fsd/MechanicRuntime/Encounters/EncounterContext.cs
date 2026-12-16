@@ -1,6 +1,6 @@
-using DeepDungeon.MechanicGeometry;
+using PreEcho.Geometry;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 internal sealed class PolygonRegion(WPos center, RelSimplifiedComplexPolygon polygon) : ShapeDistance, IResidenceBoundary
 {
@@ -14,7 +14,7 @@ internal sealed class PolygonRegion(WPos center, RelSimplifiedComplexPolygon pol
     }
 }
 
-internal sealed record EncounterCast(ulong Caster, uint CasterOid, MechanicCastSnapshot Spell,
+internal sealed record EncounterCast(ulong Caster, uint CasterOid, CastObservation Spell,
     WPos Origin, DateTime Start, DateTime Finish)
 {
     public uint Action => Spell.ActionId;
@@ -35,14 +35,14 @@ internal sealed record EncounterCast(ulong Caster, uint CasterOid, MechanicCastS
         BindImpact(start == Location ? new SDRect(start, Rotation, 0, 0, halfWidth) : new SDRect(start, Location, halfWidth));
     }
 
-    public EncounterHazard? CaptureImpact(MechanicActorSnapshot? actor)
+    public EncounterHazard? CaptureImpact(EncounterActor? actor)
     {
         if (_charge is { } charge && actor != null)
-            BindCharge(EncounterChaseSequence.Position(actor), charge.Width);
+            BindCharge(EncounterChaseSequence.Position(actor.Value), charge.Width);
         return Impact;
     }
 
-    public void BindKnockback(MechanicActorSnapshot player, float distance, DisplacementKind kind, bool stopAtWall = false,
+    public void BindKnockback(EncounterActor player, float distance, DisplacementKind kind, bool stopAtWall = false,
         bool originFollowsCaster = false)
     {
         var source = new DisplacementSource(originFollowsCaster ? Origin : Location, distance, Finish,
@@ -57,8 +57,8 @@ internal sealed record EncounterCast(ulong Caster, uint CasterOid, MechanicCastS
 internal abstract class EncounterModule(WPos center, ArenaBounds bounds)
 {
     internal virtual void ObserveFrame(EncounterContext context) { }
-    internal virtual void ObserveEffect(EncounterContext context, MechanicEventActionEffect effect) { }
-    internal virtual ulong DisplacementForecastActor(MechanicEventActionEffect effect) => effect.CasterId;
+    internal virtual void ObserveEffect(EncounterContext context, ActionResolution effect) { }
+    internal virtual ulong DisplacementForecastActor(ActionResolution effect) => effect.CasterId;
     internal virtual ExecutionRestrictions Restrictions(EncounterContext context) => ExecutionRestrictions.None;
 
     protected WPos Center { get; set; } = center;
@@ -67,7 +67,7 @@ internal abstract class EncounterModule(WPos center, ArenaBounds bounds)
     private readonly Dictionary<ulong, uint> _ended = [];
     protected IEnumerable<EncounterCast> Casts => _casts.Values;
     protected virtual void CastStarted(EncounterContext context, in EncounterCast cast) { }
-    protected virtual void Observe(EncounterContext context, MechanicFeedEvent signal, DateTime time) { }
+    protected virtual void Observe(EncounterContext context, EncounterEvent signal, DateTime time) { }
 
     protected virtual void FrameEnded(EncounterContext context) { }
 
@@ -85,7 +85,7 @@ internal abstract class EncounterModule(WPos center, ArenaBounds bounds)
                 case EncounterCastCancelled cancel:
                     EndCast(cancel.ActorId, cancel.ActionId);
                     break;
-                case MechanicEventActionEffect effect when effect.ActionType == 1:
+                case ActionResolution effect when effect.ActionType == 1:
                     EndCast(effect.CasterId, effect.ActionId);
                     break;
             }
@@ -96,7 +96,7 @@ internal abstract class EncounterModule(WPos center, ArenaBounds bounds)
         // missing start. The packet timestamp wins for the ordinary path.
         // An enemy can start and finish a cast at zero HP (e.g. Orthos
         // Drone). A matching active CastInfo still identifies a live spell.
-        foreach (var actor in context.Frame.Actors)
+        foreach (ref readonly var actor in context.Frame.Actors)
         {
             if (actor.Cast is not { IsSpell: true } spell || actor.IsAlly) continue;
             if (!_casts.TryGetValue(actor.EntityId, out var current) || current.Action != spell.ActionId && current.ObservedCasting)
@@ -121,14 +121,14 @@ internal abstract class EncounterModule(WPos center, ArenaBounds bounds)
             // existing completion deadline when CastInfo disappears first.
             if (caster is { IsDead: false, Cast: null } && cast.TerrainForecast is { } terrain &&
                 context.Frame.Now >= terrain.Hazard.Activation && context.Frame.Now < cast.Finish) continue;
-            if (caster == null || caster.Cast?.ActionId != cast.Action &&
-                (caster.IsDead || cast.ObservedCasting || context.Frame.Now > cast.Finish))
+            if (caster is not { } current || current.Cast?.ActionId != cast.Action &&
+                (current.IsDead || cast.ObservedCasting || context.Frame.Now > cast.Finish))
                 RetireCast(context, cast);
         }
         FrameEnded(context);
     }
 
-    private void Start(EncounterContext context, MechanicActorSnapshot caster, MechanicCastSnapshot spell, DateTime at)
+    private void Start(EncounterContext context, EncounterActor caster, CastObservation spell, DateTime at)
     {
         // NPC cast packets omit the last 0.3 seconds of the visible cast.
         var cast = new EncounterCast(caster.EntityId, caster.OID, spell, new(caster.Position.X, caster.Position.Z),
@@ -174,12 +174,12 @@ internal abstract class EncounterModule(WPos center, ArenaBounds bounds)
     protected static bool Immune(EncounterContext context, KnockbackPrediction motion)
     {
         if (motion.Source.IgnoreImmunes) return false;
-        return ImmuneThrough(context.Player!, motion.Source.Activation, context.Frame.Now);
+        return ImmuneThrough(context.LocalPlayer, motion.Source.Activation, context.Frame.Now);
     }
 
-    protected static bool ImmuneThrough(MechanicActorSnapshot player, DateTime activation, DateTime now)
+    protected static bool ImmuneThrough(EncounterActor player, DateTime activation, DateTime now)
     {
-        foreach (var status in player.Statuses)
+        foreach (var status in player.Statuses.Span)
             if (status.Id is 3054 or 160 or 1209 or 1722 or 2663 or 2345 &&
                 (status.RemainingSeconds == 0 || now.AddSeconds(Math.Abs(status.RemainingSeconds)) > activation))
                 return true;
@@ -188,8 +188,8 @@ internal abstract class EncounterModule(WPos center, ArenaBounds bounds)
 
     protected EncounterHintState PrioritizeAdd(EncounterContext context, uint oid)
     {
-        var target = context.Boss!;
-        foreach (var a in context.Frame.Actors)
+        var target = context.RequiredBoss;
+        foreach (ref readonly var a in context.Frame.Actors)
             if (a.OID == oid && a.IsTargetable && !a.IsDead) { target = a; break; }
         return EncounterHintState.Empty with { ModuleName = GetType().Name, HasTargetDirective = true, PreferredTargetId = target.EntityId,
             AttackTarget = target.IsTargetable && !target.IsDead ? new(target.EntityId, target.Position, target.HitboxRadius) : null };
@@ -197,7 +197,7 @@ internal abstract class EncounterModule(WPos center, ArenaBounds bounds)
 
     internal EncounterPlanningSnapshot Snapshot(EncounterContext context, EncounterHazard[] hazards)
     {
-        var boss = context.Boss!;
+        var boss = context.RequiredBoss;
         return new(context.Frame.Territory, boss.EntityId, boss.OID, context.Frame.Now, boss.Position,
             boss.HitboxRadius, boss.IsTargetable, boss.IsDead, Center, Bounds, hazards, [], [], [])
         { Displacement = context.Frame.Displacement, Hints = EncounterHintState.Empty with { ModuleName = GetType().Name,
@@ -208,12 +208,11 @@ internal abstract class EncounterModule(WPos center, ArenaBounds bounds)
 
 public sealed class EncounterContext
 {
-    private readonly Dictionary<ulong, MechanicActorSnapshot> _actors = [];
     private EncounterModule? _module;
     private EncounterModule? _ordinary;
     private (ushort Zone, ulong Player, ulong Boss) _identity;
     internal EncounterWorldFrame Frame { get; private set; } = null!;
-    internal MechanicActorSnapshot? Boss { get; private set; }
+    internal EncounterActor? Boss { get; private set; }
     public DisplacementTimingTracker Displacements { get; } = new();
     private readonly Dictionary<Type, object> _areaState = new();
     internal T AreaState<T>() where T : class, new() =>
@@ -223,50 +222,52 @@ public sealed class EncounterContext
     public ulong BossId => Boss?.EntityId ?? 0;
     public bool OrdinaryActive => _ordinary != null;
     public bool Active { get; private set; }
-    internal MechanicActorSnapshot? Player { get; private set; }
-    internal MechanicActorSnapshot? Actor(ulong id) => _actors.GetValueOrDefault(id);
+    internal EncounterActor? Player { get; private set; }
+    internal EncounterActor LocalPlayer => Player ?? throw new InvalidOperationException("Encounter requires a local player.");
+    internal EncounterActor RequiredBoss => Boss ?? throw new InvalidOperationException("Encounter requires a boss.");
+    internal EncounterActor? Actor(ulong id) => Frame.Objects.Find(id);
 
     public void Update(EncounterWorldFrame frame)
     {
         if (_identity.Zone != frame.Territory) _areaState.Clear();
         Frame = frame;
-        _actors.Clear();
         Boss = null;
-        foreach (var actor in frame.Actors)
+        foreach (ref readonly var actor in frame.Actors)
         {
-            _actors[actor.EntityId] = actor;
             if (EncounterCatalog.Supports(frame.Territory, actor.OID) &&
-                (Boss == null || Boss.IsDead && !actor.IsDead || !Boss.InCombat && actor.InCombat && !actor.IsDead))
+                (Boss is not { } selected || !actor.IsDead && (selected.IsDead || !selected.InCombat && actor.InCombat)))
                 Boss = actor;
         }
         Player = Actor(frame.LocalPlayerId);
         var identity = (frame.Territory, frame.LocalPlayerId, Boss?.EntityId ?? 0);
-        if (identity != _identity)
+        var reset = identity != _identity;
+        if (reset)
         {
             _identity = identity;
             Active = false;
             _module = null;
             _ordinary = null;
         }
-        if (Active && (Boss == null || Boss.IsDead || Player == null || Player.IsDead || !Boss.InCombat && !Player.InCombat))
+        if (Active && (Boss is not { IsDead: false } boss || Player is not { IsDead: false } player || !boss.InCombat && !player.InCombat))
         {
+            reset = true;
             Active = false;
             _module = null;
         }
-        if (_module == null && Boss != null && Player != null) _module = EncounterCatalog.Create(Boss.OID);
+        if (_module == null && Boss is { } candidate && Player != null) _module = EncounterCatalog.Create(candidate.OID);
         if (Boss is { IsDead: false, IsTargetable: true, InCombat: true }) Active = true;
-        if (Boss == null || Boss.IsDead || Player == null || Player.IsDead) Active = false;
-        Displacements.ObserveFrame(frame, frame.Now);
+        if (Boss is not { IsDead: false } || Player is not { IsDead: false }) Active = false;
+        Displacements.ObserveFrame(frame, reset || Player is not { IsDead: false });
         _module?.ObserveFrame(this);
         if (Player != null)
         {
             foreach (var signal in frame.Events)
-                if (signal is MechanicEventActionEffect effect && Actor(effect.CasterId) is { } caster)
+                if (signal is ActionResolution effect && Actor(effect.CasterId) is { } caster)
                 {
                     _module?.ObserveEffect(this, effect);
                     KnockbackMotionData.Observe(effect);
-                    Displacements.ObserveEffect(effect, caster, EncounterChaseSequence.Position(Player).ToVec2(),
-                        _module?.DisplacementForecastActor(effect) ?? effect.CasterId);
+                    Displacements.ObserveEffect(effect, caster, EncounterChaseSequence.Position(Player.Value).ToVec2(),
+                        (_module ?? _ordinary)?.DisplacementForecastActor(effect) ?? effect.CasterId);
                 }
         }
         if (_module != null && Player is { IsDead: false }) _module.Apply(this);
@@ -276,18 +277,14 @@ public sealed class EncounterContext
 
     public ExecutionRestrictions Restrictions(EncounterHintState? hints)
     {
-        if (Player == null || Player.IsDead || (_module == null && _ordinary == null)) return ExecutionRestrictions.None;
+        if (Player is not { IsDead: false } local || (_module == null && _ordinary == null)) return ExecutionRestrictions.None;
         var restrictions = (_module?.Restrictions(this) ?? ExecutionRestrictions.None)
             | (_ordinary?.Restrictions(this) ?? ExecutionRestrictions.None);
-        foreach (var status in Player.Statuses) restrictions |= MechanicExecutionState.ForStatus(status.Id);
-        if (hints?.ForceCancelCast == true) restrictions |= ExecutionRestrictions.CancelCast;
-        if (hints != null && hints.ModeActive(Frame.Now))
-            restrictions |= hints.Mode switch
-            {
-                EncounterMovementMode.Pyretic => ExecutionRestrictions.StopAll,
-                EncounterMovementMode.NoMovement => ExecutionRestrictions.Movement,
-                _ => ExecutionRestrictions.None
-            };
+        if (hints?.HoldMovement(Frame.Now) == true)
+            restrictions |= ExecutionRestrictions.Movement;
+        foreach (var status in local.Statuses.Span) restrictions |= MechanicExecutionState.ForStatus(status.Id);
+        if (hints is { Mode: EncounterMovementMode.Pyretic } && hints.ModeActive(Frame.Now))
+            restrictions |= ExecutionRestrictions.StopAll;
         return restrictions;
     }
 
@@ -295,16 +292,26 @@ public sealed class EncounterContext
     {
         if (_module != null || Player == null || _ordinary == null) return null;
         var snapshot = _ordinary.Capture(this);
-        return snapshot.Hazards.Length > 0 || snapshot.Hints is { ForbiddenDirections.Length: > 0 } ? snapshot : null;
+        if (snapshot.Knockbacks.Length != 0 || Displacements.HasPendingReceipts || Frame.PendingDisplacements.Length != 0)
+            snapshot = WithDisplacements(snapshot);
+        return snapshot.RequiresTimedPlanning || snapshot.Hints is { ForbiddenDirections.Length: > 0 } ? snapshot : null;
     }
 
     public EncounterPlanningSnapshot? Capture()
     {
         if (Player == null || _module == null) return null;
         if (!Active) return _module.Snapshot(this, []);
-        var snapshot = _module.Capture(this);
+        return WithDisplacements(_module.Capture(this));
+    }
+
+    private EncounterPlanningSnapshot WithDisplacements(EncounterPlanningSnapshot snapshot)
+    {
         var motion = Displacements.Capture(snapshot, Frame.PendingDisplacements);
-        return snapshot with { Knockbacks = motion.Forecasts, Displacement = motion.Current };
+        var hints = snapshot.Hints;
+        // A pending local effect is positive evidence even without a matching animation clock.
+        if (Frame.PendingDisplacements.Length != 0 && motion.Current == null)
+            hints = (hints ?? EncounterHintState.Empty) with { AwaitingDisplacement = true };
+        return snapshot with { Hints = hints, Knockbacks = motion.Forecasts, Displacement = motion.Current };
     }
 }
 

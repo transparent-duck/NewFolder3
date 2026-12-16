@@ -1,6 +1,6 @@
 using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.Game.InstanceContent;
-using MasterPlayer.MechanicRuntime;
+using PreEcho;
 
 namespace DeepDungeon.Fsd.Dalamud.Actions;
 

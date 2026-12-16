@@ -1,13 +1,13 @@
-using DeepDungeon.MechanicGeometry;
+using PreEcho.Geometry;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 // Boss-specific events describe the arena to FSD. All walking stays in the shared planner.
 internal abstract class OrthosEncounter(WPos center, ArenaBounds bounds) : EncounterModule(center, bounds)
 {
     protected readonly List<EncounterHazard> Predictions = [];
-    protected static WPos Feet(MechanicActorSnapshot actor) => EncounterChaseSequence.Position(actor);
-    protected static Angle Facing(MechanicActorSnapshot actor) => actor.Rotation.Radians();
+    protected static WPos Feet(EncounterActor actor) => EncounterChaseSequence.Position(actor);
+    protected static Angle Facing(EncounterActor actor) => actor.Rotation.Radians();
     protected void Predict(uint action, ulong caster, ShapeDistance shape, DateTime activation) =>
         Predictions.Add(new(shape, activation, EncounterHazardKind.Impact, caster, true) { ActionId = action });
 
@@ -76,14 +76,14 @@ internal sealed class OrthosCloningNode() : OrthosEncounter(new(-300, -300), new
         if (_order == null || world.Frame.Now > _order.Finish) return;
         foreach (var signal in world.Frame.Events)
         {
-            if (signal is not MechanicEventActionEffect { ActionId: 32552 } effect ||
+            if (signal is not ActionResolution { ActionId: 32552 } effect ||
                 world.Actor(effect.CasterId) is not { } dragon) continue;
             var at = effect.ObservedAt == default ? world.Frame.Now : effect.ObservedAt;
             PreviewBreath(dragon, at.Add(_order.Finish - _order.Start).AddSeconds(BreathCastSeconds));
         }
     }
 
-    private void PreviewBreath(MechanicActorSnapshot dragon, DateTime activation)
+    private void PreviewBreath(EncounterActor dragon, DateTime activation)
     {
         var position = Feet(dragon);
         var facing = Facing(dragon);
@@ -125,12 +125,12 @@ internal sealed class OrthosTiamat() : OrthosEncounter(new(-300, -300), new Aren
         if (cast.Action == 31850) cast.BindImpact(new SDCircle(cast.Location, 6));
     }
 
-    protected override void Observe(EncounterContext world, MechanicFeedEvent signal, DateTime at) => _chase.Observe(world, signal, at);
+    protected override void Observe(EncounterContext world, EncounterEvent signal, DateTime at) => _chase.Observe(world, signal, at);
 
     protected override void FrameEnded(EncounterContext world)
     {
         var now = world.Frame.Now;
-        foreach (var actor in world.Frame.Actors)
+        foreach (ref readonly var actor in world.Frame.Actors)
         {
             if (actor.OID != 0x3D9B) continue;
             if (actor.AnimState1 != 1) { _heads.Remove(actor.EntityId); continue; }

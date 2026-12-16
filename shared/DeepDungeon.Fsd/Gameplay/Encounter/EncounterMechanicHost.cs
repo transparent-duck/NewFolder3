@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Dalamud.Plugin.Services;
-using MasterPlayer.MechanicRuntime;
+using PreEcho;
 
 namespace Gameplay.Dalamud.Encounter;
 
@@ -34,9 +34,8 @@ public sealed partial class EncounterMechanicHost : IEncounterSource, IDisposabl
     private DateTime _hintsCapturedAt;
     private bool _lastActive;
     private (ushort Territory, ulong Player, ulong Boss) _lastIdentity;
-    private readonly EncounterActorObservations _actorObservations = new();
+    private readonly EncounterSampler _sampler = new();
     private EncounterPlanningSnapshot? _encounterSnapshot, _localHazards;
-    private readonly EncounterDrawing _drawing = new();
     private MechanicCastLocationCache? _castLocations;
     private MechanicMapEffectCapture? _mapEffects;
     private bool _initFailed, _disposed;
@@ -51,10 +50,8 @@ public sealed partial class EncounterMechanicHost : IEncounterSource, IDisposabl
     public string? LastError { get; private set; }
     public string? ActiveModuleName { get; private set; }
     public int LastActorCount { get; private set; }
-    private IReadOnlyList<MechanicDrawCommand>? _drawCommands;
-    public int LastDrawCommandCount => LastDrawCommands.Count;
-    public IReadOnlyList<MechanicDrawCommand> LastDrawCommands => _drawCommands ??= _drawing.Capture(_encounterSnapshot);
 
+    internal event Action<EncounterEvent>? EventObserved;
     private readonly EncounterEventBuffer _eventBuffer = new();
 
     private void EnsureSession()
@@ -117,9 +114,10 @@ public sealed partial class EncounterMechanicHost : IEncounterSource, IDisposabl
             if (_eventFailure != null) throw new InvalidOperationException(_eventFailure);
             _castLocations?.BeginFrame((ushort)Service.ClientState.TerritoryType, now, Service.LocalPlayer != null);
             if (_castLocations?.Failure is { } castFailure) throw new InvalidOperationException(castFailure);
-            var frame = MechanicWorldSampler.Capture(_castLocations, now, _context.Displacements, _eventBuffer);
-            frame = frame with { Events = _actorObservations.Append(frame, frame.Events) };
+            var frame = _sampler.Capture(_castLocations, now, _context.Displacements, _eventBuffer);
             _context.Update(frame);
+            if (EventObserved is { } observe)
+                foreach (var observation in frame.Events) observe(observation);
             _lastObservation = now;
             var identity = (territory, frame.LocalPlayerId, _context.BossId);
             if (frame.Events.Length != 0 || identity != _lastIdentity || _lastActive != _context.Active || now >= _nextPublication ||
@@ -138,7 +136,6 @@ public sealed partial class EncounterMechanicHost : IEncounterSource, IDisposabl
                 ActiveZoneModuleName = _context.AreaModuleName;
                 LastBossForbiddenZoneCount = _encounterSnapshot?.Hazards.Length ?? 0;
                 LastForbiddenZoneCount = LastBossForbiddenZoneCount + (_localHazards?.Hazards.Length ?? 0);
-                _drawCommands = null;
             }
             if (automationEnabled)
             {
@@ -246,7 +243,7 @@ public sealed partial class EncounterMechanicHost : IEncounterSource, IDisposabl
         catch (Exception ex) { Service.Log.Warning($"[Encounter] map capture dispose error: {ex.Message}"); }
         _mapEffects = null;
         _eventBuffer.Reset();
-        _actorObservations.Reset();
+        _sampler.Reset();
         _context = null;
         _lastObservation = default;
         _lastIdentity = default;
@@ -259,9 +256,8 @@ public sealed partial class EncounterMechanicHost : IEncounterSource, IDisposabl
         _publishedPendingDisplacements = [];
         _publishedNativeDisplacement = null;
         _localHazards = _encounterSnapshot = null;
-        _drawing.Clear();
+        ClearContours();
         _hintsCapturedAt = _nextPublication = default;
-        _drawCommands = [];
         LastForbiddenZoneCount = LastBossForbiddenZoneCount = 0;
         ActiveModuleName = ActiveZoneModuleName = null;
         IsAvailable = false;

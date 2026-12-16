@@ -1,8 +1,8 @@
 using System;
 using System.Numerics;
-using DeepDungeon.MechanicGeometry;
+using PreEcho.Geometry;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 public readonly record struct EncounterTransitionResult(
     bool GeometryValid, int Hits, float Exposure, bool StartsExposed, double ImpactMarginSquared = 0, double ImpactMarginShortfall = 0);

@@ -33,38 +33,58 @@ public sealed partial class FsdApplication
                         commands = new[]
                         {
                             "/cc fsd help",
-                            "/cc fsd status",
+                            "/cc fsd replay [yOffset=-7] (read current deep dungeon playback)",
+                            "/cc fsd status [detail=true]",
                             "/cc fsd los [y=<absolute world Y> | yOffset=<offset from normal ray origin>] (current target)",
                             "/cc fsd los hover=true|false (live sight and player cast-start log)",
-                            "/cc fsd los-map [enabled=true|false] (25 m around the selected target)",
-                            "/cc fsd start [stopAfterFloor=10..200] [startFloor=1..191] [resumeSlot=0|1] [holdOnFailure=true|false] [holdAfterClear=true|false]",
+                            "/cc fsd start [slot=1|2]",
+                            "/cc fsd attach (debug, current set only)",
+                            "/cc fsd saves (open and inspect selected dungeon saves)",
+                            "/cc fsd nav-debug [goto=x,z|stop]",
                             "/cc fsd terrain-capture output=<directory> | enabled=false",
                             "/cc fsd terrain-export",
-                            "/cc fsd stop",
-                            "/cc fsd preflight [startFloor=21|31] (default: 21)",
+                            "/cc fsd stop | stop after=set | stop cancel",
                             "/cc fsd close-entry",
                             "/cc fsd leave confirm=leave-deep-dungeon",
                             "/cc fsd delete-save slotNumber=1|2 confirm=delete-pt-save-slot",
-                            "/cc fsd start-pt startFloor=21|31 confirm=start-pt-fsd [targetLoops=1..] [infinite=true|false] [leaveMode=default|finish|hoard|immediate|boss|minutes]",
-                        },
-                        diagnosticFloors = "stopAfterFloor must be a ten-floor boundary; startFloor must begin a ten-floor group. Existing start/save guards apply."
+                        }
                     };
                     break;
+                case "replay":
+                {
+                    var options = ReadCommandOptions(args, null, "yOffset");
+                    float offset = -7f;
+                    if (options.TryGetValue("yOffset", out var value) &&
+                        (!float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out offset) ||
+                         !float.IsFinite(offset)))
+                        throw new ArgumentException("yOffset must be a finite number.");
+                    result = GameState.DeepDungeonReplayReader.Capture(offset);
+                    break;
+                }
                 case "status":
-                    ReadCommandOptions(args, null);
-                    result = Snapshot();
+                    result = ReadOptionalCommandBool(ReadCommandOptions(args, null, "detail"), "detail") == true
+                        ? Snapshot() : _module.ControlStatus();
                     break;
                 case "start":
-                    result = HandleStartCommand(args);
+                    result = Start(new FsdStartRequest(ReadOptionalCommandInt(
+                        ReadCommandOptions(args, null, "slot"), "slot", 1, 2)));
                     break;
-                case "reroll-pt":
-                case "map-check":
-                case "map-freeze":
-                    result = new { ok = false, error = "debug probe commands removed" };
+                case "attach":
+                    ReadCommandOptions(args, null);
+                    result = _module.Attach();
+                    break;
+                case "saves":
+                    ReadCommandOptions(args, null);
+                    result = _module.InspectSaves();
                     break;
                 case "stop":
-                    ReadCommandOptions(args, null);
-                    result = Stop();
+                    result = args.Length switch
+                    {
+                        1 => Stop(),
+                        2 when args[1] == "after=set" => _module.SetBoundaryStop(true),
+                        2 when args[1] == "cancel" => _module.SetBoundaryStop(false),
+                        _ => throw new ArgumentException("Use stop, stop after=set or stop cancel.")
+                    };
                     break;
                 case "terrain-capture":
                     result = (Map.FloorMapSource.Live ?? throw new InvalidOperationException("此構建僅使用內建底圖。"))
@@ -112,21 +132,6 @@ public sealed partial class FsdApplication
                 case "los":
                     result = InspectLineOfSight(ReadCommandOptions(args, "y", "y", "yOffset", "hover"));
                     break;
-                case "los-map":
-                {
-                    var options = ReadCommandOptions(args, null, "enabled");
-                    SetLosMapEnabled(ReadOptionalCommandBool(options, "enabled") ?? true);
-                    result = _losMap?.Status() ?? new { ok = true, enabled = false };
-                    break;
-                }
-                case "preflight":
-                {
-                    var options = ReadCommandOptions(args, "startFloor", "startFloor");
-                    int startFloor = ReadOptionalCommandInt(options, "startFloor", 21, 31) ?? 21;
-                    RequirePilgrimsTraverseStartFloor(startFloor);
-                    result = GetPilgrimsTraverseFsdPreflight(startFloor);
-                    break;
-                }
                 case "close-entry":
                     ReadCommandOptions(args, null);
                     result = CloseDeepDungeonEntryWindowsForBridge();
@@ -146,25 +151,6 @@ public sealed partial class FsdApplication
                         ReadRequiredCommandString(options, "confirm"));
                     break;
                 }
-                case "start-pt":
-                {
-                    var options = ReadCommandOptions(args, "startFloor", "startFloor", "targetLoops", "infinite", "confirm", "leaveMode");
-                    int startFloor = ReadOptionalCommandInt(options, "startFloor", 21, 31)
-                        ?? throw new ArgumentException("startFloor is required (21 or 31).");
-                    RequirePilgrimsTraverseStartFloor(startFloor);
-                    int targetLoops = ReadOptionalCommandInt(options, "targetLoops", 1, int.MaxValue)
-                        ?? Math.Max(1, _settings.NecromancerFsdLoopCount);
-                    bool infinite = ReadOptionalCommandBool(options, "infinite")
-                        ?? _settings.NecromancerFsdLoopInfinite;
-                    options.TryGetValue("leaveMode", out string? leaveMode);
-                    if (leaveMode != null && leaveMode.ToLowerInvariant() is not
-                        ("default" or "finish" or "hoard" or "immediate" or "boss" or "minutes"
-                         or "afterfinishdungeon" or "afterhoard" or "onbossfloorentry" or "afternminutes"))
-                        throw new ArgumentException("leaveMode must be default, finish, hoard, immediate, boss, or minutes.");
-                    result = StartPilgrimsTraverseFsd(startFloor, targetLoops, infinite,
-                        ReadRequiredCommandString(options, "confirm"), leaveMode);
-                    break;
-                }
                 default:
                     throw new ArgumentException($"Unknown FSD operation '{operation}'. Use /cc fsd help.");
             }
@@ -180,21 +166,6 @@ public sealed partial class FsdApplication
                 exception = error is ArgumentException ? null : error.ToString()
             });
         }
-    }
-
-    private object HandleStartCommand(string[] args)
-    {
-        var options = ReadCommandOptions(args, null, "stopAfterFloor", "startFloor", "resumeSlot", "holdOnFailure", "holdAfterClear");
-        int? stopAfterFloor = ReadOptionalCommandInt(options, "stopAfterFloor", 10, 200);
-        if (stopAfterFloor.HasValue && stopAfterFloor.Value % 10 != 0)
-            throw new ArgumentException("stopAfterFloor must be a ten-floor boundary between 10 and 200.");
-        int? startFloor = ReadOptionalCommandInt(options, "startFloor", 1, 191);
-        if (startFloor.HasValue && startFloor.Value % 10 != 1)
-            throw new ArgumentException("startFloor must begin a ten-floor group between 1 and 191.");
-        int? resumeSlot = ReadOptionalCommandInt(options, "resumeSlot", 0, 1);
-        bool holdOnFailure = ReadOptionalCommandBool(options, "holdOnFailure") ?? false;
-        return Start(new FsdStartRequest(stopAfterFloor, startFloor, resumeSlot, holdOnFailure)
-        { HoldAfterClear = ReadOptionalCommandBool(options, "holdAfterClear") ?? false });
     }
 
     private static Dictionary<string, string> ReadCommandOptions(string[] args, string? positionalName,
@@ -230,7 +201,6 @@ public sealed partial class FsdApplication
     }
 
     private LosDebugOverlay? _losDebug;
-    private LosMapOverlay? _losMap;
 
     private object InspectLineOfSight(Dictionary<string, string> options)
     {
@@ -297,12 +267,6 @@ public sealed partial class FsdApplication
         if (!options.TryGetValue(name, out string? value))
             throw new ArgumentException($"{name} is required.");
         return value;
-    }
-
-    private static void RequirePilgrimsTraverseStartFloor(int startFloor)
-    {
-        if (startFloor is not (21 or 31))
-            throw new ArgumentException("startFloor must be 21 or 31.");
     }
 
     private static void LogCommandResult(string operation, object result) =>

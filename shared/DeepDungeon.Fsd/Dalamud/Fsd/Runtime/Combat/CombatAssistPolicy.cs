@@ -1,6 +1,6 @@
 using System;
 using System.Numerics;
-using MasterPlayer.MechanicRuntime;
+using PreEcho;
 using global::Dalamud.Game.ClientState.Conditions;
 using global::Dalamud.Game.ClientState.Objects.Types;
 using DeepDungeon.Fsd.Dalamud.Runtime;
@@ -55,27 +55,18 @@ internal sealed class CombatAssistPolicy
 
     // Filter the attack sidecar only. Navigation can still approach its
     // independently selected target when that target is behind a wall.
-    private CombatTargetChoice SelectAttack(in CombatTargetRequest request, Vector3 position)
+    private CombatTargetChoice SelectAttack(in CombatTargetRequest request, Vector3 position, Floor.FloorCombatPlan? combat)
     {
         if (GroundPull is { } pull)
         {
             // Never substitute a nearby target while the player's height is changing.
-            if (pull.Ready && request.Context?.ClearingTargetId == pull.TargetId &&
+            if (pull.Ready && combat?.Preference == pull.TargetId &&
                 Service.GameObjects.SearchById(pull.TargetId) is IBattleChara { IsDead: false, IsTargetable: true } enemy)
                 return new(enemy, "ground-pull");
             return new(null, "ground-pull", HoldFire: true);
         }
-        if (!request.BossFloor && request.Context?.ClearingTargetId is { } targetId)
-        {
-            var selected = Service.GameObjects.SearchById(targetId) as IBattleChara;
-            if (selected is { IsDead: false, IsTargetable: true, CurrentHp: > 0 } &&
-                request.Allowed(selected) &&
-                CombatPositionNavigation.CheckAttack(position, selected.Position, request.Range).Allowed)
-                return new(selected, "clearing-target");
-            // An obstructed chase target does not own the attack channel.
-            var nearby = Choose(request with { SightOrigin = position });
-            return nearby.Target == null ? nearby with { HoldFire = true } : nearby;
-        }
+        if (combat is { } plan)
+            return plan.ChooseAttack(request.Context, position, request.Range);
 
         var choice = Select(request);
         if (choice.Target is not { } target || !CombatTargetRequest.IsSightBlocked(position, target.Position))
@@ -97,7 +88,7 @@ internal sealed class CombatAssistPolicy
 
     internal (Vector3 Position, float Radius)? SelectForNavigation(RunContext ctx, EncounterPlanningSnapshot snapshot)
     {
-        var choice = Select(new(ctx, true, Service.Condition[ConditionFlag.InCombat], ctx.Duty.PassageOpen,
+        var choice = Select(new(ctx, Service.Condition[ConditionFlag.InCombat], ctx.Duty.PassageOpen,
             GetEngageRange(), snapshot));
         Apply(choice);
         return choice.Target is { } target ? (target.Position, target.HitboxRadius) : null;
@@ -109,9 +100,9 @@ internal sealed class CombatAssistPolicy
     private string _lastDiagnosticStatus = string.Empty;
     private ulong _lastDiagnosticTarget;
 
-    public unsafe void Tick(RunContext context, bool isBossFloor, bool passageOpen, bool allowSelection, out string status)
+    public unsafe void Tick(RunContext context, bool isBossFloor, bool passageOpen, bool allowSelection, Floor.FloorCombatPlan? combat)
     {
-        status = "Select: idle";
+        string status;
         try
         {
             var player = Service.LocalPlayer;
@@ -172,24 +163,23 @@ internal sealed class CombatAssistPolicy
             if (!allowSelection)
             {
                 GroundPull?.Interrupt();
-                if (context.OrthosPull.Enabled && SelectedId != 0 &&
+                if (!isBossFloor && (passageOpen || context.OrthosPull.Enabled && SelectedId != 0 &&
                     Service.TargetManager.Target is IBattleChara held && held.GameObjectId == SelectedId &&
-                    context.OrthosPull.IsHeavy(held.NameId) && !Service.Condition[ConditionFlag.InCombat])
+                    context.OrthosPull.IsHeavy(held.NameId) && !Service.Condition[ConditionFlag.InCombat]))
                     Suspend();
                 return;
             }
-            bool inCombat = Service.Condition[ConditionFlag.InCombat];
+            if (!isBossFloor && combat == null)
+                combat = Floor.FloorCombatPlan.Observe(context, 0, 0, default);
+            bool inCombat = combat?.InCombat ?? Service.Condition[ConditionFlag.InCombat];
             float range = GetEngageRange();
-            var choice = SelectAttack(new(context, isBossFloor, inCombat, passageOpen, range,
-                frame.Encounter), player.Position);
+            var choice = SelectAttack(new(context, inCombat, passageOpen, range,
+                frame.Encounter), player.Position, combat);
             var target = choice.Target;
             SelectedId = target?.GameObjectId ?? 0;
             Apply(choice);
             if (target == null)
             {
-                if (!inCombat && !passageOpen && Service.TargetManager.Target is IBattleChara previous &&
-                    !context.IsAttackTargetAllowed(previous, inCombat))
-                    Service.TargetManager.Target = null;
                 status = $"{choice.Source}: {(choice.HoldFire ? "hold fire" : "no target")}";
             }
             else
@@ -208,12 +198,11 @@ internal sealed class CombatAssistPolicy
                 inCombat, passageOpen, engageRange = range,
                 currentTargetId = Service.TargetManager.Target?.GameObjectId,
                 selectedTargetId = SelectedId, targetHp = target?.CurrentHp,
-                clearingTargetId = context.ClearingTargetId
+                clearingTargetId = combat?.Preference, urgent = combat?.Urgent, effectiveOutput = combat?.Productive
             });
         }
         catch (Exception ex)
         {
-            status = "Select: error";
             context.RecordDiagnostic?.Invoke("combat-assist-error", new { error = ex.ToString() });
             Service.Log.Error($"[CombatAssistPolicy] Tick error: {ex}");
         }

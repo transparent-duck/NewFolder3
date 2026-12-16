@@ -1,6 +1,6 @@
-using DeepDungeon.MechanicGeometry;
+using PreEcho.Geometry;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 /// <summary>Session-owned receipt identities. Forecasts select an approach;
 /// received effects bind native parameters and the actual animation clock.</summary>
@@ -11,7 +11,6 @@ public sealed class DisplacementTimingTracker
     private readonly List<Receipt> _receipts = new();
     private NativeDisplacementObservation? _native;
     private MechanicTimelineObservation[] _timelines = [];
-    private ushort _territory;
     private ulong _player;
     private sealed class Receipt(KnockbackPrediction prediction, uint sequence, DateTime received,
         Vector2 feet, double duration, MechanicTimelineObservation? timeline, DateTime forecastAt, ulong forecastActor)
@@ -28,7 +27,7 @@ public sealed class DisplacementTimingTracker
     }
 
     public bool TryGetTimelineAction(ReadOnlySpan<MechanicPendingDisplacement> pending,
-        ReadOnlySpan<MechanicFeedEvent> events, ulong player, ulong caster, out uint action, out uint sequence)
+        ReadOnlySpan<EncounterEvent> events, ulong player, ulong caster, out uint action, out uint sequence)
     {
         action = sequence = 0;
         foreach (var receipt in _receipts)
@@ -43,7 +42,7 @@ public sealed class DisplacementTimingTracker
         }
         foreach (var signal in events)
         {
-            if (signal is not MechanicEventActionEffect effect || effect.CasterId != caster || !effect.Displaces(player) ||
+            if (signal is not ActionResolution effect || effect.CasterId != caster || !effect.Displaces(player) ||
                 !pending.Contains(new MechanicPendingDisplacement(effect.GlobalSequence, effect.ActionId, caster))) continue;
             if (action == effect.ActionId && sequence == effect.GlobalSequence) continue;
             if (action != 0) return false;
@@ -60,23 +59,23 @@ public sealed class DisplacementTimingTracker
         return pending.Contains(key);
     }
 
-    internal void ObserveFrame(EncounterWorldFrame frame, DateTime now)
+    internal void ObserveFrame(EncounterWorldFrame frame, bool reset)
     {
-        if (_territory != frame.Territory || _player != frame.LocalPlayerId)
+        if (reset)
         { _forecasts.Clear(); _receipts.Clear(); }
-        _territory = frame.Territory; _player = frame.LocalPlayerId;
+        _player = frame.LocalPlayerId;
         _native = frame.Displacement; _timelines = frame.ActionTimelines;
         for (var i = _receipts.Count - 1; i >= 0; --i)
         {
             var r = _receipts[i];
             // Native release retires this execution. A stale packet cannot
             // keep a character waiting on a second local completion timer.
-            if (r.NativeSeen && _native == null || (now - r.Received).TotalSeconds > 30)
+            if (r.NativeSeen && _native == null || (frame.Now - r.Received).TotalSeconds > 30)
                 _receipts.RemoveAt(i);
         }
     }
 
-    internal void ObserveEffect(MechanicEventActionEffect packet, MechanicActorSnapshot caster, Vector2 playerPosition,
+    internal void ObserveEffect(ActionResolution packet, EncounterActor caster, Vector2 playerPosition,
         ulong forecastActor)
     {
         // A tether can identify the origin before the actual effect caster

@@ -1,6 +1,6 @@
-using DeepDungeon.MechanicGeometry;
+using PreEcho.Geometry;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 // Pool contours from the BSD-licensed EminentGriefPuddles module (LICENSE.BossModReborn).
 internal static class Pt99Pools

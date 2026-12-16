@@ -1,7 +1,7 @@
-using DeepDungeon.MechanicGeometry;
-using DeepDungeon.MechanicPlanning;
+using PreEcho.Geometry;
+using PreEcho.Planning;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 // Inline storage is copied with each search branch. The encounter owns
 // the rule and initializes only the state it uses.

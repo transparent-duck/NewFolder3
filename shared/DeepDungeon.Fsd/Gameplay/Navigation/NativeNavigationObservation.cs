@@ -2,7 +2,7 @@ using System.Numerics;
 using Dalamud.Game.ClientState.Objects.Types;
 using NativeCharacter = FFXIVClientStructs.FFXIV.Client.Game.Character.Character;
 using Gameplay.Dalamud.Movement;
-using MasterPlayer.MechanicRuntime;
+using PreEcho;
 
 namespace Gameplay.Dalamud.Navigation;
 

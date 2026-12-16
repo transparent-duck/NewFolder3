@@ -8,19 +8,23 @@ using DeepDungeon.Fsd.Dalamud.Coord;
 using DeepDungeon.Fsd.Dalamud.GameState;
 using DeepDungeon.Fsd.Dalamud.Runtime.Navigation;
 using Gameplay.Dalamud.Encounter;
-using MasterPlayer.MechanicRuntime;
+using PreEcho;
 using ActionManager = FFXIVClientStructs.FFXIV.Client.Game.ActionManager;
 
 namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor;
 
 /// <summary>One ranged opener at ground height after ordinary Orthos targets run out.</summary>
-internal sealed class OrthosGroundPull(RunContext context, Action<string, object> record)
+internal sealed class OrthosGroundPull(RunContext context, Action<string, object>? record)
 {
     private const float GuardDistance = 15f;
     private const float PreferredRange = 20f;
     private const float CastWindow = 3f;
     private const float Tolerance = NavigationRange.MovementTolerance;
-    private readonly record struct FailedSearch(NavigationRegionExhaustion Area, Vector3 Enemy, float Offset);
+    private readonly record struct FailedSearch(NavigationRegionExhaustion Area, float Offset, float Range)
+    {
+        internal bool AppliesTo(INavigationGrid map, Vector3 player, Vector3 enemy, float range, float offset) =>
+            range == Range && Area.AppliesTo(map, player, enemy, offset);
+    }
     private readonly record struct Motion(Vector2 Position, Vector2 Velocity, float Radius, DateTime At);
     private readonly Dictionary<ulong, FailedSearch> _failed = new();
     private readonly Dictionary<ulong, Motion> _mobs = new();
@@ -32,7 +36,6 @@ internal sealed class OrthosGroundPull(RunContext context, Action<string, object
     private float _bestMargin, _bestTravel;
     private bool _preferred;
     private int _groundShots;
-    private CombatPullRegion? _pull;
     private bool _motionKnown;
     internal bool HasWork => TargetId != 0 || _failed.Count != 0;
     internal ulong TargetId { get; private set; }
@@ -46,10 +49,10 @@ internal sealed class OrthosGroundPull(RunContext context, Action<string, object
         && !Service.Condition[ConditionFlag.InCombat] && !context.Token.IsCancellationRequested
         && CombatPositionNavigation.HasYOffset(CombatPositionNavigation.ConfiguredYOffset);
 
-    internal void Remember(ulong id, Vector3 enemy, float range, NavigationRegionExhaustion area)
+    internal void Remember(ulong id, float range, NavigationRegionExhaustion area)
     {
         if (range >= PreferredRange && Eligible)
-            _failed[id] = new(area, enemy, CombatPositionNavigation.ConfiguredYOffset);
+            _failed[id] = new(area, CombatPositionNavigation.ConfiguredYOffset, range);
     }
 
     // Do not filter the danger set through the pull allowlist. Excluded mobs
@@ -118,14 +121,20 @@ internal sealed class OrthosGroundPull(RunContext context, Action<string, object
             return normal;
         }
         var now = DateTime.UtcNow;
+        var offset = CombatPositionNavigation.ConfiguredYOffset;
         Sample(now);
         if (TargetId != 0)
         {
             if (Service.GameObjects.SearchById(TargetId) is IBattleNpc { IsDead: false, IsTargetable: true } actor &&
-                !context.IsPullExcluded(actor) && _search.Offset == CombatPositionNavigation.ConfiguredYOffset &&
-                _search.Area.AppliesTo(map, player, _search.Enemy, _search.Offset) &&
-                now - _started < CombatPositionPolicy.AttemptLimit)
-                return new(TargetId, actor.Position);
+                !context.IsPullExcluded(actor) && now - _started < CombatPositionPolicy.AttemptLimit)
+            {
+                // Once exposed, live shot safety and the actual reply own the handoff.
+                if (_height != null ? _search.Offset == offset && _search.Range == range
+                    : _search.AppliesTo(map, player, actor.Position, range, offset))
+                    return new(TargetId, actor.Position);
+                Finish("ordinary-search-changed", release: true);
+                return null;
+            }
             Interrupt();
             return null;
         }
@@ -136,14 +145,20 @@ internal sealed class OrthosGroundPull(RunContext context, Action<string, object
         EnemyChaseTarget? chosen = null;
         foreach (var (id, failed) in _failed)
         {
-            if (!context.IsCombatTargetSuppressed(id) || failed.Offset != CombatPositionNavigation.ConfiguredYOffset)
+            if (!context.IsCombatTargetSuppressed(id))
             {
                 _failed.Remove(id);
                 continue;
             }
             if (!_mobs.TryGetValue(id, out var mob) || mob.At != _sampleAt ||
                 Service.GameObjects.SearchById(id) is not IBattleNpc { IsDead: false, IsTargetable: true } actor ||
-                context.IsPullExcluded(actor) || !failed.Area.AppliesTo(map, player, failed.Enemy, failed.Offset)) continue;
+                context.IsPullExcluded(actor)) continue;
+            if (!failed.AppliesTo(map, player, actor.Position, range, offset))
+            {
+                _failed.Remove(id);
+                context.ReleaseCombatTarget(id);
+                continue;
+            }
             float separation = Clearance(actor.Position, id, CastWindow);
             if (separation <= best) continue;
             best = separation;
@@ -155,7 +170,7 @@ internal sealed class OrthosGroundPull(RunContext context, Action<string, object
         _failed.Remove(TargetId);
         _started = now;
         context.CombatAssist.GroundPull = this;
-        record("ground-pull-search", new { targetId = TargetId, offset = _search.Offset });
+        record?.Invoke("ground-pull-search", new { targetId = TargetId, offset = _search.Offset });
         return target;
     }
 
@@ -170,7 +185,7 @@ internal sealed class OrthosGroundPull(RunContext context, Action<string, object
         for (int x = Math.Max(0, left); x <= Math.Min(right, map.Width - 1); x++)
         {
             var cell = map.GridToWorld(x, y);
-            if (_search.Area.AppliesTo(map, cell, _search.Enemy, _search.Offset)) yield return cell;
+            if (_search.Area.AppliesTo(map, cell, enemy, _search.Offset)) yield return cell;
         }
     }
 
@@ -183,9 +198,9 @@ internal sealed class OrthosGroundPull(RunContext context, Action<string, object
             && CombatPositionNavigation.CheckAttack(stand, enemy, range, yOffset: 0, margin: margin, sightClearance: margin).Allowed;
     }
 
-    private void Score(INavigationGrid map, Vector3 player, Vector3 cell, CombatPullRegion pull, float range)
+    private void Score(INavigationGrid map, Vector3 player, Vector3 cell, Vector3 enemy, float range)
     {
-        float distance = Vector2.Distance(XZ(cell), XZ(pull.Origin));
+        float distance = Vector2.Distance(XZ(cell), XZ(enemy));
         if (distance < GuardDistance + Tolerance || distance > range - Tolerance) return;
         bool preferred = distance <= PreferredRange;
         if (!preferred && _preferred) return;
@@ -198,9 +213,8 @@ internal sealed class OrthosGroundPull(RunContext context, Action<string, object
         if (preferred == _preferred && (clearance < _bestMargin || clearance == _bestMargin && travel >= _bestTravel))
             return;
         if (CombatPositionNavigation.BitmapGroundPoint(map, cell) is not { } candidate ||
-            !map.HasStopClearance(candidate) || !SafeShot(candidate, pull.Origin, range, Tolerance, CastWindow)) return;
+            !map.HasStopClearance(candidate) || !SafeShot(candidate, enemy, range, Tolerance, CastWindow)) return;
         _groundShots++;
-        if (pull.CanPullTo(candidate, Tolerance, out _) != true) return;
         _stand = candidate;
         _bestMargin = clearance;
         _bestTravel = travel;
@@ -213,7 +227,7 @@ internal sealed class OrthosGroundPull(RunContext context, Action<string, object
         return manager == null || player.IsCasting || manager->ActionQueued || manager->AnimationLock > 0;
     }
 
-    internal NavOutcome Navigate(NavigationSurface surface, IBattleChara player, IBattleChara target, float range,
+    internal void Navigate(NavigationSurface surface, IBattleChara player, IBattleChara target, float range,
         CombatActionEvidence evidence)
     {
         _lastStep = Service.Framework.LastUpdateUTC;
@@ -222,62 +236,70 @@ internal sealed class OrthosGroundPull(RunContext context, Action<string, object
         var enemy = target.Position;
         if (surface.DutyTerrain is not { } map || surface.NeedsSafetyPlan || MechanicExecutionState.ActionsBlocked ||
             !Eligible || target.GameObjectId != TargetId || EnemyChaseHelper.ReadAggro(TargetId) != false)
-            return Finish("interrupted");
+        {
+            Finish("interrupted");
+            return;
+        }
 
         if (_height != null)
         {
             if (evidence.TakeReply(TargetId) is { } reply && reply.Action.At >= _exposedAt)
-                return reply.SightRejected ? Finish("sight-rejected") : Finish("action-effect", release: true);
+            {
+                Finish(reply.SightRejected ? "sight-rejected" : "action-effect", release: !reply.SightRejected);
+                return;
+            }
             float elapsed = (float)(now - _exposedAt).TotalSeconds;
             float window = player.IsCasting ? Math.Max(0, player.TotalCastTime - player.CurrentCastTime) : CastWindow;
             if (elapsed >= 6 || !_height.Observed && elapsed >= 1)
-                return Finish(_height.Observed ? "opener-timeout" : "position-update-timeout");
+            {
+                Finish(_height.Observed ? "opener-timeout" : "position-update-timeout");
+                return;
+            }
             if (!_motionKnown || _stand is not { } origin || !NavigationRange.Point.Contains(p, origin) ||
                 !SafeShot(p, enemy, range, 0, window) ||
                 player.IsCasting && player.CastTargetObjectId != TargetId)
-                return Finish("unsafe");
+            {
+                Finish("unsafe");
+                return;
+            }
             _height.Renew();
             Ready = _height.Observed;
-            return NavOutcome.Pending;
+            return;
         }
 
-        if (_pull == null)
+        if (_scan == null && _stand == null)
         {
             surface.Cancel();
-            _pull = new(map, enemy, player.HitboxRadius, target.HitboxRadius, range, _search.Offset);
             _scan = Cells(map, enemy, range).GetEnumerator();
         }
         if (_scan != null)
         {
-            if (!_motionKnown) return NavOutcome.Pending;
+            if (!_motionKnown) return;
             var stamp = Stopwatch.GetTimestamp();
             while (_scan.MoveNext())
             {
-                Score(map, p, _scan.Current, _pull, range);
-                if (Stopwatch.GetElapsedTime(stamp).TotalMilliseconds >= 2) return NavOutcome.Pending;
+                Score(map, p, _scan.Current, enemy, range);
+                if (Stopwatch.GetElapsedTime(stamp).TotalMilliseconds >= 2) return;
             }
             _scan.Dispose();
             _scan = null;
         }
-        if (_stand is not { } stand) return Finish("no-safe-stand");
-        var state = surface.Navigate(stand, p, Tolerance);
-        if (state == NavigationState.Failed) return Finish("navigation-failed");
-        if (state != NavigationState.Arrived || !NavigationRange.Point.HasArrived(p, stand)) return NavOutcome.Moving;
+        if (_stand is not { } stand) { Finish("no-safe-stand"); return; }
+        var receipt = surface.GoTo(stand, Tolerance);
+        if (receipt.Status is NavigationStatus.Failed or NavigationStatus.NoPath) { Finish("navigation-failed"); return; }
+        if (!receipt.Arrived || !NavigationRange.Point.HasArrived(p, stand)) return;
         surface.Cancel();
-        if (!_motionKnown || CastingOrQueued(player)) return NavOutcome.Pending;
-        if (!SafeShot(p, enemy, range, 0, CastWindow)) return Finish("stand-changed");
+        if (!_motionKnown || CastingOrQueued(player)) return;
+        if (!SafeShot(p, enemy, range, 0, CastWindow)) { Finish("stand-changed"); return; }
         var adjusted = CombatPositionNavigation.CheckAttack(p, enemy, range, yOffset: _search.Offset);
-        if (adjusted.Allowed) return Finish("normal-shot-available", release: true);
-        if (adjusted.AvailableResult == null ||
-            new CombatPullRegion(map, enemy, player.HitboxRadius, target.HitboxRadius, range, _search.Offset)
-                .CanPullTo(p, 0, out _) != true) return Finish("no-follow-up");
+        if (adjusted.Allowed) { Finish("normal-shot-available", release: true); return; }
+        if (adjusted.AvailableResult == null) { Finish("sight-unavailable"); return; }
         if (Service.TargetManager.Target is IBattleNpc) Service.TargetManager.Target = null;
         _stand = p;
         _exposedAt = now;
         _height = GroundPullHeight.Begin(p, player.GameObjectId, Interrupt);
-        record("ground-pull-exposed", new { targetId = TargetId, p.X, p.Y, p.Z, range, adjusted.InRange,
+        record?.Invoke("ground-pull-exposed", new { targetId = TargetId, p.X, p.Y, p.Z, range, adjusted.InRange,
             sight = adjusted.Sight.ToString(), offsetSight = adjusted.OffsetSight.ToString() });
-        return NavOutcome.Pending;
     }
 
     internal void Interrupt()
@@ -285,7 +307,7 @@ internal sealed class OrthosGroundPull(RunContext context, Action<string, object
         if (TargetId != 0) Finish("interrupted");
     }
 
-    private NavOutcome Finish(string reason, bool release = false)
+    private void Finish(string reason, bool release = false)
     {
         var id = TargetId;
         Ready = false;
@@ -302,13 +324,11 @@ internal sealed class OrthosGroundPull(RunContext context, Action<string, object
         }
         _scan?.Dispose();
         _scan = null;
-        _pull = null;
         _search = default;
         _stand = null;
         _preferred = false;
         _bestMargin = _bestTravel = 0;
-        record("ground-pull-ended", new { targetId = id, reason, groundShots = _groundShots });
+        record?.Invoke("ground-pull-ended", new { targetId = id, reason, groundShots = _groundShots });
         _groundShots = 0;
-        return NavOutcome.Pending;
     }
 }

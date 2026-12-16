@@ -7,56 +7,35 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor;
 
 internal sealed partial class FloorExplorationController
 {
-    internal unsafe bool TryFinishHarvest(InstanceContentDeepDungeon* dd)
+    private unsafe bool ShouldFinishHarvest(InstanceContentDeepDungeon* dd)
     {
-        var ctx = _ctx;
-        if (ctx?.FarmingPlan?.ReusesSave != true || this.Kind != FloorRuntimeKind.Normal ||
-            _phase != FloorPhase.FloorActive) return false;
-        if (ctx.HarvestComplete || ctx.AttemptAborted) return true;
-        if (ctx.FarmingPlan.Mode == FarmingMode.HoardDiscovery)
-        {
-            var projection = ctx.Knowledge.Floor?.HoardProjection ?? default;
-            if (projection.Fact is HoardFact.Revealed or HoardFact.Acquired)
-            {
-                ctx.HoardDiscoveries++;
-                ctx.HarvestComplete = true;
-            }
-            else if (projection.Fact == HoardFact.ConfirmedAbsent)
-                ctx.HarvestComplete = true;
-            else if (projection is { Fact: HoardFact.Unknown, SearchStatus: HoardSearchStatus.Exhausted })
-            {
-                // Candidate exhaustion without authoritative absence is unknown, never a confirmed empty round.
-                ctx.AttemptAborted = true;
-                ctx.AttemptAbortReason = "寶藏檢查沒有取得可靠結果。";
-                ctx.StatusLine = "寶藏檢查沒有取得可靠結果；停止並保留準備存檔。";
-            }
-        }
-        else
-        {
-            bool chestWorkComplete = HarvestWorkResolved(ctx!);
-            bool canSkip = EntryIncenseWindowOpen() &&
-                DeepDungeonFloorItemUsePolicy.CanUsePtIncense(dd->DeepDungeonBanId) &&
-                !this.Survey.NaturalPoisonfruitAttempted && !this.Survey.NaturalMazerootAttemptedOrAdopted &&
-                (GetStoneCountAvailableForFloorUse(1) > 0 || GetStoneCountAvailableForFloorUse(2) > 0);
-            bool passageItemPending = this.ItemUse.Pending is
+        if (_ctx.FarmingPlan?.ReusesSave != true || _ctx.AttemptAborted) return false;
+        if (_ctx.HarvestComplete) return true;
+        if (_ctx.FarmingPlan.Mode == FarmingMode.HoardDiscovery)
+            return _ctx.Knowledge.Floor?.HoardProjection.Fact is
+                HoardFact.Revealed or HoardFact.Acquired or HoardFact.ConfirmedAbsent;
+
+        bool canSkip = EntryIncenseWindowOpen() &&
+            DeepDungeonFloorItemUsePolicy.CanUsePtIncense(dd->DeepDungeonBanId) &&
+            !Survey.NaturalPoisonfruitAttempted && !Survey.NaturalMazerootAttemptedOrAdopted &&
+            (GetStoneCountAvailableForFloorUse(1) > 0 || GetStoneCountAvailableForFloorUse(2) > 0);
+        bool passageItemPending = ItemUse.Pending is
             { Key: { Kind: FloorItemUseKind.Stone, ItemId: 1 or 2 } };
-            if (FarmingHarvestPolicy.ShouldLeave(chestWorkComplete, canSkip, passageItemPending,
-                    this.FarmingPassageItemConfirmed)) ctx.HarvestComplete = true;
-        }
-        if (!ctx.HarvestComplete && !ctx.AttemptAborted) return false;
-        CancelActiveMovement();
-        this.Objectives.ClearObjectiveDecision();
-        ctx.RunOptions.Update(o => o.LeaveMode = LeaveMode.Immediate);
-        _status = ctx.AttemptAborted ? ctx.StatusLine : "本次採集完成；退本並驗證準備存檔。";
-        return true;
+        return FarmingHarvestPolicy.ShouldLeave(_siteDriver?.Work?.HarvestReady == true, canSkip,
+            passageItemPending, FarmingPassageItemConfirmed);
     }
 
-    private static bool HarvestWorkResolved(RunContext ctx)
+    private void FinishHarvest()
     {
-        var fk = ctx.Knowledge.Floor;
-        return fk?.WorkDecisionInitialized == true &&
-            fk.SearchObligationsResolved && fk.RequiredWorkRemaining == 0 &&
-            fk.DeferredRequiredChestCount == 0 && fk.PendingWorkCount == 0;
+        if (_ctx.HarvestComplete) return;
+        if (_ctx.FarmingPlan?.Mode == FarmingMode.HoardDiscovery &&
+            _ctx.Knowledge.Floor?.HoardProjection.Fact is HoardFact.Revealed or HoardFact.Acquired)
+            _ctx.HoardDiscoveries++;
+        _ctx.HarvestComplete = true;
+        CancelActiveMovement();
+        Objectives.ClearObjectiveDecision();
+        _ctx.RunOptions.Update(o => o.LeaveMode = LeaveMode.Immediate);
+        _status = "本次採集完成；退本並驗證準備存檔。";
+        RecordReplayEvent?.Invoke("floor-work-completed", new { floor = Floor, _ctx.HoardDiscoveries });
     }
-
 }

@@ -4,7 +4,7 @@ using System.Diagnostics;
 using System.Numerics;
 using System.Threading;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 public enum GridSearchStatus { Running, Found, Exhausted, Cancelled, Unavailable }
 
@@ -13,9 +13,15 @@ public static class GridAStar
 {
     public static bool TryFindPath(INavigationGrid map, Vector3 start,
         Vector3 end, List<Vector3> path, List<Vector3>? rawPath = null, Search? search = null,
-        CancellationToken token = default)
+        CancellationToken token = default) =>
+        TryFindPath(map, start, end, path, rawPath, search, token, out _);
+
+    internal static bool TryFindPath(INavigationGrid map, Vector3 start, Vector3 end,
+        List<Vector3> path, List<Vector3>? rawPath, Search? search, CancellationToken token,
+        out GridSearchStatus status)
     {
         token.ThrowIfCancellationRequested();
+        status = GridSearchStatus.Unavailable;
         path.Clear(); rawPath?.Clear();
         var (ex, ey) = map.WorldToGrid(end);
         (ex, ey) = NearestFree(map, ex, ey);
@@ -31,7 +37,8 @@ public static class GridAStar
         while (search.Status == GridSearchStatus.Running)
             search.Step(int.MaxValue, double.PositiveInfinity, token);
         token.ThrowIfCancellationRequested();
-        if (search.Status != GridSearchStatus.Found) return false;
+        status = search.Status;
+        if (status != GridSearchStatus.Found) return false;
         search.CopyPath(path, rawPath);
         // Keep the reachable grid endpoint if the exact destination is obstructed.
         if (path.Count > 0 && Vector3.DistanceSquared(path[^1], end) > 1e-8f

@@ -1,7 +1,7 @@
-using DeepDungeon.MechanicGeometry;
-using DeepDungeon.MechanicPlanning;
+using PreEcho.Geometry;
+using PreEcho.Planning;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 // Continuous pursuit with a limited lifetime. Every branch steers the
 // pursuer towards its own player trajectory until contact or detonation.

@@ -1,6 +1,6 @@
 using System.Numerics;
 
-namespace DeepDungeon.MechanicPlanning;
+namespace PreEcho.Planning;
 
 // Population-based shooting MPC. All samples carry their own full hybrid state.
 // Elite memory + temporally correlated mutations are inspired by iCEM; this is

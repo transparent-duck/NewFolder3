@@ -1,8 +1,8 @@
-using DeepDungeon.MechanicPlanning;
-using DeepDungeon.MechanicGeometry;
+using PreEcho.Planning;
+using PreEcho.Geometry;
 using System.Threading;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 internal sealed class EncounterForwardProblem : PlanningProblem<EncounterForecastState>, IStateSearchGuidance<EncounterForecastState>
 {
@@ -34,8 +34,7 @@ internal sealed class EncounterForwardProblem : PlanningProblem<EncounterForecas
         return !Request.CanEndAt(state.P, state.Time - _start, state.Mechanic)
             ? score with { GeometryFailures = score.GeometryFailures + 1 } : score;
     }
-    public override bool CanHold(PlanScore score) => Request.Snapshot.Hints is not { Goals.Length: > 0 }
-        && score.GeometryFailures == 0 && score.Failures == 0 && !score.RecoveryPending && !score.PositionGoalPending && score.Soft < 1e-9 && score.StackDistance == 0;
+    public override bool CanHold(PlanScore score) => score.GeometryFailures == 0 && score.Failures == 0 && !score.RecoveryPending && !score.PositionGoalPending && score.Soft < 1e-9 && score.StackDistance == 0;
     public override bool CanReuse(ControlPlan plan, PlanScore score) =>
         base.CanReuse(plan, score) && !score.RecoveryPending && !score.PositionGoalPending && score.ResidenceMarginShortfall == 0 && score.StackDistance == 0;
 

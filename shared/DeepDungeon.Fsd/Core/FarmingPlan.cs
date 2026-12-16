@@ -1,7 +1,7 @@
 namespace DeepDungeon.Fsd.Core;
 
 public enum FarmingMode { Hoard, Aetherpool, HoardDiscovery, DeepProgression }
-public enum SaveUse { Create, Prepared }
+public enum SaveUse { Create, Prepared, Existing, Attached }
 
 /// <summary>Validated, immutable intent shared by UI, API and the runtime.</summary>
 public sealed record FarmingPlan(
@@ -19,12 +19,7 @@ public sealed record FarmingPlan(
     public uint DungeonId { get; init; } = 4;
     public int MaxFloor => DungeonId == 1 ? 200 : 100;
     public int TerminalEntryFloor => MaxFloor - 9;
-    // Optional run-only diagnostic boundary; normal progression still climbs to MaxFloor.
-    public int? StopAfterFloor { get; init; }
-    // Run-only diagnostic option: retain the duty and save for in-place inspection.
-    public bool HoldOnFailure { get; init; }
-    public bool HoldAfterClear { get; init; }
-    public bool StopsForTerminalReview => Mode == FarmingMode.DeepProgression && StopAfterFloor == MaxFloor;
+    public bool ProtectedSource => SaveUse is SaveUse.Existing or SaveUse.Attached;
     public bool ReusesSave => Mode is FarmingMode.Aetherpool or FarmingMode.HoardDiscovery;
     public bool ShowsDetailedMap => Mode == FarmingMode.Hoard && BandedEnabled;
     public string CycleUnit => Mode == FarmingMode.DeepProgression ? "登頂次數" : Mode == FarmingMode.Hoard ? "挖寶輪數" : "採集輪數";
@@ -34,7 +29,7 @@ public sealed record FarmingPlan(
         out FarmingPlan? plan, out string error, uint dungeonId = 4)
     {
         plan = null;
-        bool validProgressionStart = startFloor == 1 || dungeonId == 3 && startFloor == 21;
+        bool validProgressionStart = startFloor == 1 || dungeonId == 3 && startFloor == 21 || dungeonId == 4 && startFloor is 21 or 31 or 51 or 71;
         error = !Enum.IsDefined(mode) || !Enum.IsDefined(saveUse) ? "未知玩法或存檔用途。"
             : dungeonId is not (1 or 2 or 3 or 4) ? "不支援此地宮。"
             : dungeonId != 4 && mode is not (FarmingMode.DeepProgression or FarmingMode.Hoard) ? "此地宮目前只支援深層攻略模式。"
@@ -47,7 +42,7 @@ public sealed record FarmingPlan(
                 ? "強化／陶片玩法至少選擇銀箱或銅箱。"
             : !FarmingTargetPolicy.IsValid(mode, new(hoard, gold, silver, bronze))
                 ? "此模式的寶藏／寶箱選項不相容。"
-            : mode == FarmingMode.DeepProgression && (saveUse != SaveUse.Create || !validProgressionStart)
+            : mode == FarmingMode.DeepProgression && (saveUse == SaveUse.Prepared || saveUse == SaveUse.Create && !validProgressionStart)
                 ? "深層攻略起點與地宮設定不符。"
             : mode == FarmingMode.Hoard && DetailedMapScenarioCatalog.Find(dungeonId, startFloor) == null
                 ? "挖寶支援正統優雷卡 21–30 層、朝聖交錯路 21–30 或 31–40 層。"
@@ -68,13 +63,14 @@ public static class FarmingTargetPolicy
 {
     public static bool LocksHoard(FarmingMode mode) => mode is FarmingMode.Aetherpool or FarmingMode.HoardDiscovery or FarmingMode.DeepProgression;
     public static bool LocksGold(FarmingMode mode) => LocksHoard(mode);
-    public static bool LocksSilverBronze(FarmingMode mode) => mode is FarmingMode.HoardDiscovery or FarmingMode.DeepProgression;
+    public static bool LocksSilver(FarmingMode mode) => mode is FarmingMode.HoardDiscovery or FarmingMode.DeepProgression;
+    public static bool LocksBronze(FarmingMode mode) => mode == FarmingMode.HoardDiscovery;
 
     public static FarmingTargets Constrain(FarmingMode mode, in FarmingTargets targets) => mode switch
     {
         FarmingMode.Aetherpool => new(false, false, targets.Silver || !targets.Bronze, targets.Bronze),
         FarmingMode.HoardDiscovery => new(true, false, false, false),
-        FarmingMode.DeepProgression => new(false, true, true, false),
+        FarmingMode.DeepProgression => new(false, true, true, targets.Bronze),
         _ => targets
     };
 
@@ -82,10 +78,7 @@ public static class FarmingTargetPolicy
         targets == Constrain(mode, targets) && (mode != FarmingMode.Aetherpool || targets.Silver || targets.Bronze);
 }
 
-public readonly record struct SaveSlotSnapshot(int Index, bool Empty, int StartFloor, string Progress, string Identity = "", bool Enterable = true)
-{
-    public string? RowFingerprint { get; init; }
-}
+public readonly record struct SaveSlotSnapshot(int Index, bool Empty, int StartFloor, string Progress, string Identity = "", bool Enterable = true);
 
 public static class SaveSlotUiPolicy
 {

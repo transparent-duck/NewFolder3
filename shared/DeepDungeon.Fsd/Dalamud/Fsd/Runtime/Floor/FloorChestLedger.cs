@@ -18,7 +18,15 @@ internal sealed class ChestEntry(uint entityId, FloorChestKind kind)
     internal uint? PendingGoldOvercapSlotIndex;
     internal uint? PendingSilverOvercapStoneRowId;
     internal bool CapacityBlocked;
-    internal DateTime LastDispatch;
+    internal readonly ChestAttempts Attempts = new();
+    internal float InventoryWait;
+
+    internal void CapacityFreed()
+    {
+        PendingGoldOvercapSlotIndex = PendingSilverOvercapStoneRowId = null;
+        CapacityBlocked = false;
+        InventoryWait = Attempts.BlockedSeconds = 0;
+    }
 }
 
 internal readonly record struct LastDispatchedChestInteraction(FloorChestKind Kind, uint EntityId, DateTime DispatchedAtUtc);
@@ -33,8 +41,9 @@ internal sealed class FloorChestLedger
     internal void Observe(FloorChestEvidence chest, int room, long sequence)
     {
         var obj = chest.Object;
-        if (!Entries.TryGetValue(obj.EntityId, out var entry))
-            Entries.Add(obj.EntityId, entry = new(obj.EntityId, chest.Kind));
+        if (!Entries.TryGetValue(obj.EntityId, out var entry) || entry.Object.GameObjectId != obj.GameObjectId ||
+            entry.Kind != chest.Kind)
+            Entries[obj.EntityId] = entry = new(obj.EntityId, chest.Kind);
         entry.Object = obj;
         entry.RoomIndex = room;
         entry.SeenSequence = sequence;

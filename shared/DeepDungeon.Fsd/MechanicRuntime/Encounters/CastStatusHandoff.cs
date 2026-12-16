@@ -1,4 +1,4 @@
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 // Passion's Heat suppresses input while the local player is targeted or in
 // the target circle. Its effect packet identifies who was actually hit.
@@ -16,14 +16,14 @@ internal sealed class CastStatusHandoff(uint action, uint status, ExecutionRestr
         _pending[cast.Caster] = new(cast.Spell.TargetId, cast.Location.ToVec2(), cast.Finish.AddSeconds(2), null);
     }
 
-    internal void Observe(MechanicFeedEvent signal, DateTime at)
+    internal void Observe(EncounterEvent signal, DateTime at)
     {
         switch (signal)
         {
             case EncounterCastCancelled cancel when cancel.ActionId == action: _pending.Remove(cancel.ActorId); break;
             case EncounterActorRemoved remove when _pending.GetValueOrDefault(remove.ActorId)?.Affected == null:
                 _pending.Remove(remove.ActorId); break;
-            case MechanicEventActionEffect { ActionType: 1 } e when e.ActionId == action:
+            case ActionResolution { ActionType: 1 } e when e.ActionId == action:
                 _pending[e.CasterId] = new(e.MainTargetId, new(e.TargetPos.X, e.TargetPos.Z), at.AddSeconds(2),
                     e.Targets.Select(t => t.Id).ToArray());
                 break;
@@ -32,14 +32,13 @@ internal sealed class CastStatusHandoff(uint action, uint status, ExecutionRestr
 
     internal ExecutionRestrictions Current(EncounterContext context)
     {
-        var player = context.Player;
-        if (player == null || player.IsDead) { _pending.Clear(); return default; }
+        if (context.Player is not { IsDead: false } player) { _pending.Clear(); return default; }
         var result = ExecutionRestrictions.None;
         var feet = new Vector2(player.Position.X, player.Position.Z);
         foreach (var (id, p) in _pending)
         {
             if (context.Frame.Now >= p.Until || p.Affected == null && context.Actor(id) is not { IsDead: false }
-                || p.Affected != null && player.Statuses.Any(s => s.Id == status && s.SourceId == id))
+                || p.Affected != null && player.Status(status, id).HasValue)
             {
                 _pending.Remove(id);
                 continue;

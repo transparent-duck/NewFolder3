@@ -1,6 +1,6 @@
-using DeepDungeon.MechanicGeometry;
+using PreEcho.Geometry;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 internal sealed class Pt99Encounter() : EncounterModule(ArenaCenter, EmptyBounds)
 {
@@ -9,7 +9,7 @@ internal sealed class Pt99Encounter() : EncounterModule(ArenaCenter, EmptyBounds
         if (context.Player is { } player) context.AreaState<Pt99DamageHistory>().SetPlayer(context.Frame.Territory, player);
     }
 
-    internal override void ObserveEffect(EncounterContext context, MechanicEventActionEffect effect)
+    internal override void ObserveEffect(EncounterContext context, ActionResolution effect)
     {
         if (context.Player is { } player && effect is { ActionType: 1, ActionId: 44083 or 44084 })
             context.AreaState<Pt99DamageHistory>().Observe(player, context.Frame.Now, effect);
@@ -90,11 +90,11 @@ internal sealed class Pt99Encounter() : EncounterModule(ArenaCenter, EmptyBounds
                 _pullCaster = cast.Caster;
                 _centerImpact = cast.Start.AddSeconds(11.7);
                 // Attract[99] applies to centers and leaves no remaining distance.
-                cast.Displacement = Motion(cast, context.Player!, DisplacementKind.TowardsOrigin, 60, 50, 99);
+                cast.Displacement = Motion(cast, context.LocalPlayer, DisplacementKind.TowardsOrigin, 60, 50, 99);
                 break;
             case 44083:
                 cast.BindImpact(new SDCircle(cast.Location, 3));
-                cast.Displacement = Motion(cast, context.Player!, DisplacementKind.AwayFromOrigin, 15, 20, 112, PillarCircle);
+                cast.Displacement = Motion(cast, context.LocalPlayer, DisplacementKind.AwayFromOrigin, 15, 20, 112, PillarCircle);
                 ForecastPillar(cast);
                 break;
             case 44079:
@@ -125,7 +125,7 @@ internal sealed class Pt99Encounter() : EncounterModule(ArenaCenter, EmptyBounds
         });
     }
 
-    private static KnockbackPrediction Motion(EncounterCast cast, MechanicActorSnapshot player,
+    private static KnockbackPrediction Motion(EncounterCast cast, EncounterActor player,
         DisplacementKind kind, float distance, float speed, uint row, AOEShape? shape = null)
     {
         var timeline = KnockbackMotionData.GetTimelineKey(cast.Action, cast.CasterOid);
@@ -138,7 +138,7 @@ internal sealed class Pt99Encounter() : EncounterModule(ArenaCenter, EmptyBounds
         };
     }
 
-    protected override void Observe(EncounterContext context, MechanicFeedEvent signal, DateTime time)
+    protected override void Observe(EncounterContext context, EncounterEvent signal, DateTime time)
     {
         switch (signal)
         {
@@ -149,14 +149,14 @@ internal sealed class Pt99Encounter() : EncounterModule(ArenaCenter, EmptyBounds
             case EncounterStatusChanged { Status.Id: 4562, Present: true } gained when gained.ActorId == context.Frame.LocalPlayerId:
                 _chainsAt = null; // Confirmed status now owns the full hold duration.
                 break;
-            case MechanicEventIcon { IconId: 234 } icon:
+            case ActorCue { Category: EncounterControlCategory.TargetIcon, Code: 234 } icon:
                 _baitTarget = icon.SourceId;
                 _baitAt = time.AddSeconds(6.3);
                 break;
             case EncounterCastCancelled { ActionId: 44082 } cancel when cancel.ActorId == _pullCaster:
                 _centerImpact = null;
                 break;
-            case MechanicEventMapEffect { Index: < 12 } map:
+            case ArenaChange { Index: < 12 } map:
                 var mask = map.State switch
                 {
                     0x00020001 => (ushort)(_pillars | 1 << map.Index),
@@ -168,7 +168,7 @@ internal sealed class Pt99Encounter() : EncounterModule(ArenaCenter, EmptyBounds
                 Bounds = mask == 0 ? EmptyBounds : new ArenaBoundsCustom([new Rectangle(ArenaCenter, 20, 15)],
                     Pillars.Where((_, i) => (mask & 1 << i) != 0).ToArray());
                 break;
-            case MechanicEventActionEffect { ActionType: 1 } effect:
+            case ActionResolution { ActionType: 1 } effect:
                 switch (effect.ActionId)
                 {
                     case 44064 or 44070:
@@ -215,7 +215,7 @@ internal sealed class Pt99Encounter() : EncounterModule(ArenaCenter, EmptyBounds
         }
     }
 
-    private void AdvanceBlaze(WPos point, MechanicEventActionEffect effect, DateTime at)
+    private void AdvanceBlaze(WPos point, ActionResolution effect, DateTime at)
     {
         var direction = (effect.RotationInt * (MathF.Tau / 65535) - MathF.PI).Radians().ToDirection();
         for (var i = _lines.Count - 1; i >= 0; --i)
@@ -236,8 +236,8 @@ internal sealed class Pt99Encounter() : EncounterModule(ArenaCenter, EmptyBounds
 
     internal override EncounterPlanningSnapshot Capture(EncounterContext context)
     {
-        var player = context.Player!;
-        var boss = context.Boss!;
+        var player = context.LocalPlayer;
+        var boss = context.RequiredBoss;
         var now = context.Frame.Now;
         var hazards = new List<EncounterHazard>();
         var knocks = new List<KnockbackPrediction>();
@@ -261,12 +261,12 @@ internal sealed class Pt99Encounter() : EncounterModule(ArenaCenter, EmptyBounds
                 centerAt, EncounterHazardKind.Impact, _pullCaster, true) { ActionId = 44084 }, player, now));
         foreach (var line in _lines) hazards.AddRange(line.Forecast);
 
-        MechanicActorSnapshot? eater = null, minion = null;
-        foreach (var actor in context.Frame.Actors)
+        EncounterActor? eater = null, minion = null;
+        foreach (ref readonly var actor in context.Frame.Actors)
         {
             if (actor.OID == Pt99TargetPolicy.EaterBaseId) eater = actor;
             if (actor.OID == Pt99TargetPolicy.MinionBaseId && actor.IsTargetable && !actor.IsDead && actor.CurHp > 1)
-                if (minion == null || Vector3.DistanceSquared(player.Position, actor.Position) < Vector3.DistanceSquared(player.Position, minion.Position))
+                if (minion == null || Vector3.DistanceSquared(player.Position, actor.Position) < Vector3.DistanceSquared(player.Position, minion.Value.Position))
                     minion = actor;
         }
         var lightUntil = Expiration(player, Pt99TargetPolicy.LightStatusId, now);
@@ -288,8 +288,8 @@ internal sealed class Pt99Encounter() : EncounterModule(ArenaCenter, EmptyBounds
         {
             44088 or 44089 => true,
             44091 or 44093 => false,
-            _ when eater == null || boss.MaxHp == 0 || eater.MaxHp == 0 => null,
-            _ when eater.CurHp <= 1 => true,
+            _ when eater == null || boss.MaxHp == 0 || eater.Value.MaxHp == 0 => null,
+            _ when eater.Value.CurHp <= 1 => true,
             _ when boss.CurHp <= 1 => false,
             _ when Math.Abs(decision.HpDifference) > Pt99TargetPolicy.BalanceThresholdPercent ||
                 _pendingColor == null && lightUntil <= now && darkUntil <= now => decision.HpDifference <= 0,
@@ -314,12 +314,11 @@ internal sealed class Pt99Encounter() : EncounterModule(ArenaCenter, EmptyBounds
                 { ClearanceMargin = NavigationRange.MovementTolerance });
         var chainsExpire = Expiration(player, 4562, now);
         var hold = chains.HasValue || chainsExpire > now;
-        var hints = new EncounterHintState([], hold ? EncounterMovementMode.NoMovement : EncounterMovementMode.Normal,
-            chainsExpire > now ? now : chains.GetValueOrDefault(), chainsExpire, false, float.MaxValue, 0, target?.EntityId ?? 0,
-            0, 0, false, default)
+        var hints = new EncounterHintState(hold ? EncounterMovementMode.NoMovement : EncounterMovementMode.Normal,
+            chainsExpire > now ? now : chains.GetValueOrDefault(), chainsExpire, target?.EntityId ?? 0)
         {
             ModuleName = nameof(Pt99Encounter), HasTargetDirective = true,
-            AttackTarget = target is { IsTargetable: true, IsDead: false } ? new(target.EntityId, target.Position, target.HitboxRadius) : null
+            AttackTarget = target is { IsTargetable: true, IsDead: false } attack ? new(attack.EntityId, attack.Position, attack.HitboxRadius) : null
         };
         knocks.Sort((a, b) => a.Source.Activation.CompareTo(b.Source.Activation));
         return Snapshot(context, hazards.ToArray()) with { PositionGoal = goal, TemporaryObstacles = barriers,
@@ -327,9 +326,9 @@ internal sealed class Pt99Encounter() : EncounterModule(ArenaCenter, EmptyBounds
             Vulnerability = Pt99DamageHistory.ReadVulnerability(player, now) };
     }
 
-    private static DateTime Expiration(MechanicActorSnapshot player, uint id, DateTime now)
+    private static DateTime Expiration(EncounterActor player, uint id, DateTime now)
     {
-        foreach (var s in player.Statuses)
+        foreach (var s in player.Statuses.Span)
             if (s.Id == id) return s.RemainingSeconds == 0 ? DateTime.MaxValue : now.AddSeconds(Math.Abs(s.RemainingSeconds));
         return default;
     }

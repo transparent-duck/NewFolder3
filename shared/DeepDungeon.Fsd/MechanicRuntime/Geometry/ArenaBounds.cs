@@ -1,7 +1,7 @@
 // using System.IO;
 // using System.Globalization;
 
-namespace DeepDungeon.MechanicGeometry;
+namespace PreEcho.Geometry;
 
 // radius is the largest horizontal/vertical dimension: radius for circle, max of width/height for rect
 // note: this class to represent *relative* arena bounds (relative to arena center) - the reason being that in some cases effective center moves every frame, and bounds caches a lot (clip poly & base map for pathfinding)

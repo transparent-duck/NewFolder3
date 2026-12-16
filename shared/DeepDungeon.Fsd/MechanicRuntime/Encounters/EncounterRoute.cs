@@ -1,8 +1,9 @@
 using System;
 using System.Numerics;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
+public enum NavigationPlanResult { None, SpatialPath, AttackApproach, Reentry, Searching, Unavailable, NoPath, Fault }
 public enum EncounterRouteKind { Ready, Approach, NoRoute }
 
 public readonly record struct IntervalSearchBudget(int MaxExpansions, TimeSpan MaxDuration)
@@ -24,6 +25,7 @@ public sealed record EncounterRoute(ulong EncounterId, DateTime OriginUtc,
     EncounterRouteKind Kind, EncounterRoutePoint[] Points,
     int PredictedHits, float Exposure, int Expanded, string? Reason)
 {
+    public NavigationPlanResult PlanResult { get; init; }
     internal bool IntervalTiming { get; init; }
     public double? CompletionSlack { get; init; }
     public RecoveryComparison? Recovery { get; init; }
@@ -33,7 +35,7 @@ public sealed record EncounterRoute(ulong EncounterId, DateTime OriginUtc,
     public bool ReplanAtEnd { get; init; }
     internal PositionGoal? ReceiptGoal { get; init; }
     internal int ReceiptStop { get; init; } = -1;
-    internal DeepDungeon.MechanicPlanning.PlanScore? Assessment { get; init; }
+    internal PreEcho.Planning.PlanScore? Assessment { get; init; }
     public bool ProjectedDeath => Assessment?.ProjectedDeath == true;
     public long PredictedDamage => Assessment?.KnownDamage ?? 0;
     public int UnknownDamageHits => Assessment?.UnknownDamageHits ?? 0;
@@ -60,8 +62,59 @@ public readonly record struct EncounterRouteRequest(
     public IntervalSearchBudget? IntervalBudget { get; init; } = IntervalSearchBudget.Synchronous;
     internal TimeSpan RiskHandoffAllowance { get; init; }
     internal Action<EncounterRoute>? PublishRiskIncumbent { get; init; }
+    public NavigationPlanResult PlanResult { get; init; }
     internal bool IntervalTiming { get; init; }
     internal KnockbackPrediction? TimingBoundary { get; init; }
+
+    // Convert independent control and motion facts into the existing timed
+    // edges, once per query. Never change the effect time used for receipts.
+    internal EncounterRouteRequest ForSimulation()
+    {
+        var events = Snapshot.Knockbacks;
+        // The owner still reports a pending effect. Its nominal time may
+        // have passed between capture and planning. It can fire immediately.
+        if (events.Length != 0 && events[0].Source.Activation < Now)
+        {
+            events = (KnockbackPrediction[])events.Clone();
+            for (int i = 0; i < events.Length && events[i].Source.Activation < Now; ++i)
+                events[i] = events[i] with { Source = events[i].Source with { Activation = Now } };
+        }
+        if (Snapshot.Hints is not { WalkLock: { } span } hints || span.End <= span.Start || span.End <= Now)
+            return ReferenceEquals(events, Snapshot.Knockbacks) ? this : this with { Snapshot = Snapshot with { Knockbacks = events } };
+        var start = span.Start < Now ? Now : span.Start;
+        int first = 0;
+        while (first < events.Length && events[first].Source.Activation < start) ++first;
+        KnockbackPrediction[] edges;
+        if (first == events.Length || events[first].Source.Activation >= span.End)
+        {
+            // A stationary forced segment still advances time and hazards.
+            var stay = new KnockbackPrediction(new(default, 0, start, null, default,
+                DisplacementKind.None, 0, [], 0, true, 0, false), false, false, 0, 0)
+                { Timing = new(0, 0) { InputLockDuration = (span.End - start).TotalSeconds } };
+            edges = [..events.AsSpan(0, first), stay, ..events.AsSpan(first)];
+        }
+        else
+        {
+            edges = (KnockbackPrediction[])events.Clone();
+            for (int i = first; i < events.Length && events[i].Source.Activation < span.End; ++i)
+            {
+                ref readonly var effect = ref events[i];
+                var at = i == first ? start : effect.Source.Activation;
+                var until = i + 1 < events.Length && events[i + 1].Source.Activation < span.End
+                    ? events[i + 1].Source.Activation : span.End;
+                edges[i] = effect with
+                {
+                    Source = effect.Source with { Activation = at },
+                    Timing = effect.Timing with
+                    {
+                        EffectDelay = (effect.Source.Activation - at).TotalSeconds,
+                        InputLockDuration = (until - at).TotalSeconds
+                    }
+                };
+            }
+        }
+        return this with { Snapshot = Snapshot with { Knockbacks = edges, Hints = hints with { WalkLock = null } } };
+    }
 
     internal bool CanContactPositionGoal(Vector2 position, double seconds) =>
         Snapshot.PositionGoal is { } goal && goal.Distance(position) == 0 &&

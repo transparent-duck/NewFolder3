@@ -1,24 +1,91 @@
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
-public sealed record MechanicCastSnapshot(uint ActionId, bool IsSpell, ulong TargetId, float Rotation, Vector3 Location, float TotalTime, bool Interruptible)
+public sealed record CastObservation(uint ActionId, ulong TargetId, Vector3 Location, float Rotation, float TotalTime)
 {
     public const float ProgressResetTolerance = .1f;
+    public bool IsSpell { get; init; }
+    public bool Interruptible { get; init; }
     public float ElapsedTime { get; init; }
 }
-public sealed record MechanicStatusDto(int Slot, uint Id, ushort Extra, ulong SourceId, float RemainingSeconds);
-public sealed record MechanicActorSnapshot(ulong EntityId, uint OID, int SpawnIndex, uint LayoutID, string Name, uint NameID,
-    byte ObjectKind, byte SubKind, uint ClassJobId, int Level, Vector3 Position, float Rotation, float HitboxRadius,
-    uint CurHp, uint MaxHp, byte ShieldPercent, uint CurMp, uint MaxMp,
-    bool IsTargetable, bool IsAlly, bool IsDead, bool InCombat,
-    ulong OwnerId, ulong TargetId, uint FateId, int Renderflags, byte EventState,
-    byte ModelState, byte AnimState1, byte AnimState2,
-    uint TetherId, ulong TetherTargetId, MechanicCastSnapshot? Cast, MechanicStatusDto[] Statuses);
-public sealed record MechanicPartySlotDto(int Slot, ulong ContentId, ulong InstanceId, string Name);
+
+public readonly record struct StatusSlot(int Slot, uint Id, ushort Extra, ulong SourceId, float RemainingSeconds);
+
+// Value copy of one object. Status storage belongs to the frame. Retain individual
+// StatusSlot values or a CastObservation across updates, never the borrowed range.
+public readonly record struct EncounterActor(ulong EntityId, uint OID)
+{
+    public Vector3 Position { get; init; }
+    public float Rotation { get; init; }
+    public float HitboxRadius { get; init; }
+    public bool IsTargetable { get; init; }
+    public bool IsAlly { get; init; }
+    public bool IsDead { get; init; }
+    public bool InCombat { get; init; }
+    public ulong OwnerId { get; init; }
+    public ulong TargetId { get; init; }
+    public CastObservation? Cast { get; init; }
+    public ReadOnlyMemory<StatusSlot> Statuses { get; init; }
+
+    public uint CurHp { get; init; }
+    public uint MaxHp { get; init; }
+    public uint CurMp { get; init; }
+    public uint MaxMp { get; init; }
+    public byte ShieldPercent { get; init; }
+    public uint ClassJobId { get; init; }
+    public int Level { get; init; }
+    public uint TetherId { get; init; }
+    public ulong TetherTargetId { get; init; }
+    public byte ModelState { get; init; }
+    public byte AnimState1 { get; init; }
+    public byte AnimState2 { get; init; }
+
+    public int SpawnIndex { get; init; }
+    public uint LayoutID { get; init; }
+    public string Name { get; init; } = "";
+    public uint NameID { get; init; }
+    public byte ObjectKind { get; init; }
+    public byte SubKind { get; init; }
+    public uint FateId { get; init; }
+    public int Renderflags { get; init; }
+    public byte EventState { get; init; }
+
+    public StatusSlot? Status(uint id, ulong? source = null)
+    {
+        foreach (var status in Statuses.Span)
+            if (status.Id == id && (source == null || status.SourceId == source)) return status;
+        return null;
+    }
+}
+
+// Ordered iteration and ID lookup share the same storage. The live host alternates
+// two tables so the previous frame remains readable during change detection.
+public sealed class EncounterActors
+{
+    private readonly List<EncounterActor> _rows = [];
+    private readonly Dictionary<ulong, int> _index = [];
+    public ReadOnlySpan<EncounterActor> Rows => System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_rows);
+    public Dictionary<ulong, int>.KeyCollection Ids => _index.Keys;
+    public bool Contains(ulong id) => _index.ContainsKey(id);
+    public EncounterActor? Find(ulong id) => _index.TryGetValue(id, out var i) ? _rows[i] : null;
+    public void Clear()
+    {
+        _rows.Clear();
+        _index.Clear();
+    }
+    public void Add(in EncounterActor actor)
+    {
+        _index[actor.EntityId] = _rows.Count;
+        _rows.Add(actor);
+    }
+}
+
 public readonly record struct MechanicPendingDisplacement(uint GlobalSequence, uint ActionId, ulong SourceId);
 public sealed record EncounterWorldFrame(DateTime Now, ushort Territory, ushort ContentFinderConditionId, ulong LocalPlayerId, ulong TargetId,
-    MechanicPartySlotDto[] Party, (byte Id, Vector3? Pos)[] Waymarks, MechanicActorSnapshot[] Actors)
+    ulong[] Party, EncounterActors Objects)
 {
-    public MechanicFeedEvent[] Events { get; init; } = [];
+    // Borrowed until the next update. A published plan must own its data.
+    public ReadOnlySpan<EncounterActor> Actors => Objects.Rows;
+    public EncounterEvent[] Events { get; init; } = [];
     // 本地待套用位移的原生識別，只供已接收效果與動畫預報配對。
     public MechanicPendingDisplacement[] PendingDisplacements { get; init; } = [];
     public NativeDisplacementObservation? Displacement { get; init; }
@@ -27,50 +94,3 @@ public sealed record EncounterWorldFrame(DateTime Now, ushort Territory, ushort 
 
 public readonly record struct MechanicTimelineObservation(ulong CasterId, uint ActionId, uint GlobalSequence,
     ushort TimelineId, DateTime ObservedAt, float Timestamp, float Speed);
-
-public enum EncounterControlCategory : ushort
-{
-    CancelCast = 15, GainEffect = 20, LoseEffect = 21, TargetIcon = 34, Tether = 35, TetherCancel = 47, DirectorUpdate = 109,
-    TargetVFX = 184, PlayActionTimeline = 407, EObjSetState = 409, EObjAnimation = 413, ActionRejected = 700
-}
-
-public abstract record MechanicFeedEvent
-{
-    public DateTime ObservedAt { get; init; }
-}
-
-public sealed record EncounterActorSpawned(MechanicActorSnapshot Actor) : MechanicFeedEvent;
-public sealed record EncounterActorRemoved(ulong ActorId) : MechanicFeedEvent;
-public sealed record EncounterStatusChanged(ulong ActorId, MechanicStatusDto Status, bool Present) : MechanicFeedEvent;
-public sealed record EncounterCastStarted(ulong ActorId, MechanicCastSnapshot Cast) : MechanicFeedEvent;
-public sealed record EncounterCastCancelled(ulong ActorId, uint ActionId) : MechanicFeedEvent;
-public sealed record MechanicEventTether(ulong SourceId, uint TetherId, ulong TargetId) : MechanicFeedEvent;
-public sealed record MechanicEventTetherCancel(ulong SourceId) : MechanicFeedEvent;
-public sealed record MechanicEventIcon(uint IconId, ulong TargetId, ulong SourceId) : MechanicFeedEvent;
-public sealed record MechanicEventVfx(uint VfxId, ulong TargetId, ulong SourceId) : MechanicFeedEvent;
-public sealed record MechanicEventHeadMarker(byte SignId, ulong TargetId) : MechanicFeedEvent;
-public sealed record MechanicEventMapEffect(byte Index, uint State) : MechanicFeedEvent;
-public sealed record MechanicEventDirectorUpdate(uint DirectorID, uint UpdateID, uint Param1, uint Param2, uint Param3, uint Param4) : MechanicFeedEvent;
-public sealed record MechanicEventEObjAnimation(ulong SourceId, ushort Param1, ushort Param2) : MechanicFeedEvent;
-public sealed record MechanicEventEObjSetState(ulong SourceId, ushort State) : MechanicFeedEvent;
-public sealed record MechanicEventNpcYell(ulong SourceId, ushort Message) : MechanicFeedEvent;
-public sealed record MechanicEventSystemLog(uint MessageId, int[] Args) : MechanicFeedEvent;
-public sealed record MechanicEventPlayActionTimeline(ulong SourceId, ushort TimelineId) : MechanicFeedEvent;
-public sealed record MechanicActionEffectTarget(ulong Id, ulong[] RawEffects);
-public sealed record MechanicEventActionEffect(ulong CasterId, byte ActionType, uint ActionId, ulong MainTargetId, float AnimationLock,
-    Vector3 TargetPos, uint GlobalSequence, uint SourceSequence, ushort RotationInt, MechanicActionEffectTarget[] Targets) : MechanicFeedEvent
-{
-    public DateTime ReceivedAt { get; init; }
-    public MechanicTimelineObservation? Timeline { get; init; }
-    public Vector2? LocalPosition { get; init; }
-
-    public bool Displaces(ulong player)
-    {
-        if (ActionType != 1 || player == 0) return false;
-        foreach (var target in Targets)
-            if (target.Id == player)
-                foreach (var raw in target.RawEffects)
-                    if ((byte)raw is 31 or 32 or 33) return true;
-        return false;
-    }
-}

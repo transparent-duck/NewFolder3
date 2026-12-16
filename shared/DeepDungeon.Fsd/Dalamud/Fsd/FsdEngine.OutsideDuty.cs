@@ -15,12 +15,8 @@ namespace DeepDungeon.Fsd.Dalamud
             bool infinite,
             string? detailedMapScenarioKey,
             out string error,
-            bool resumePausedProgression = false,
             int completedLoops = 0)
         {
-            _runLogExportNotice = null;
-            _runLogExportFailed = false;
-
             if (_tryAuthorizeFsdStart is not null && !_tryAuthorizeFsdStart(out _))
             {
                 error = HostDeniedFsdStartError;
@@ -28,7 +24,7 @@ namespace DeepDungeon.Fsd.Dalamud
                 return false;
             }
 
-            if (!TryAuthorizeOutsideDutyOperation(OutsideDutyOperation.StartOrEnter, out error, resumePausedProgression))
+            if (!TryAuthorizeOutsideDutyOperation(OutsideDutyOperation.StartOrEnter, out error))
                 return false;
 
 
@@ -79,7 +75,6 @@ namespace DeepDungeon.Fsd.Dalamud
                 return false;
             }
             if (_ddHost.FsdActive)
-            if (_ddHost.FsdActive)
             {
                 error = string.Empty;
                 return true;
@@ -93,14 +88,8 @@ namespace DeepDungeon.Fsd.Dalamud
             return false;
         }
 
-        private bool TryAuthorizeOutsideDutyOperation(OutsideDutyOperation requestedOperation, out string error,
-            bool resumePausedProgression = false)
+        private bool TryAuthorizeOutsideDutyOperation(OutsideDutyOperation requestedOperation, out string error)
         {
-            if (ProgressionPauseLocked && !resumePausedProgression)
-            {
-                error = _checkpointIssue?.Message ?? "死靈術士任務已要求暫停，請由「繼續」接回任務。";
-                return false;
-            }
             var decision = GetOutsideDutyOperationDecision(requestedOperation);
             if (decision.Allowed)
             {

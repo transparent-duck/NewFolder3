@@ -2,7 +2,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Numerics;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 // Fixed boss rooms have no floor-instance doors or random room layout.
 internal sealed class BossFloorMap

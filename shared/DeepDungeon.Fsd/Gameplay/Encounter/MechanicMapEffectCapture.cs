@@ -1,7 +1,7 @@
 using System;
 using Dalamud.Hooking;
 using FFXIVClientStructs.FFXIV.Client.Game.Network;
-using MasterPlayer.MechanicRuntime;
+using PreEcho;
 using OmenTools.Interop.Game.Models;
 
 namespace Gameplay.Dalamud.Encounter;
@@ -31,7 +31,7 @@ internal sealed unsafe class MechanicMapEffectCapture : IDisposable
         try
         {
             if (packet == null) return;
-            _events.Add(new MechanicEventMapEffect(packet->Index, packet->State | ((uint)packet->TimelineIndex << 16)));
+            _events.Add(new ArenaChange(packet->Index, packet->State | ((uint)packet->TimelineIndex << 16)));
         }
         finally { _hook.Original(framework, packet); }
     }

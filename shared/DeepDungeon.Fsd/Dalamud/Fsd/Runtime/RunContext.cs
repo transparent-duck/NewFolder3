@@ -18,7 +18,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime
 	public sealed class RunContext : IDisposable
 	{
 		public readonly FsdSettings Configuration;
-        public readonly MasterPlayer.MechanicRuntime.IEncounterSource Encounters;
+        public readonly PreEcho.IEncounterSource Encounters;
 		public readonly CancellationTokenSource CancellationSource;
 
 		// Services
@@ -33,9 +33,8 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime
 		/// facts, work completion truth and the observed collection rate.</summary>
 		internal RunKnowledge Knowledge { get; } = new();
 		internal readonly CombatAssistPolicy CombatAssist;
-        internal ulong? ClearingTargetId { get; set; }
         internal DeepDungeon.Fsd.Core.FarmingPlan? FarmingPlan;
-        internal Action<string, object>? RecordDiagnostic;
+        internal Action<string, object>? RecordDiagnostic { get; init; }
         internal long CombatPreparationSequence { get; private set; }
         private ulong _preparedCombatTarget;
         private bool _rotationWasInCombat;
@@ -55,7 +54,6 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime
         internal bool HarvestComplete;
         internal bool TerminalRewardsRequired;
         internal bool TerminalRoomObserved;
-        internal bool TerminalReviewRequested;
         internal bool TerminalStayRequested;
         internal bool AttemptAborted;
         internal string AttemptAbortReason = string.Empty;
@@ -74,7 +72,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime
 		private readonly Dictionary<ulong, DateTime> _suppressedCombatTargets = new();
 
 	internal RunContext(
-        MasterPlayer.MechanicRuntime.IEncounterSource encounterSource,
+        PreEcho.IEncounterSource encounterSource,
 		FsdSettings configuration,
 		DutyState dutyState,
 		DetailedMapRunSnapshot detailedMap)
@@ -113,11 +111,6 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime
     // Existing hate is an obligation, even for a mob we would not voluntarily pull.
     internal bool IsNewCombatTargetAllowed(IBattleChara target) =>
         !IsPullExcluded(target) || Floor.EnemyChaseHelper.IsAggroedToPlayer(target.GameObjectId);
-
-    // Never start a heavy pull from a chest route or a blocked chase target's sight fallback.
-    internal bool IsAttackTargetAllowed(IBattleChara target, bool inCombat) =>
-        !IsCombatTargetSuppressed(target.GameObjectId) && IsNewCombatTargetAllowed(target) &&
-        (inCombat || !OrthosPull.IsHeavy(target.NameId) || ClearingTargetId == target.GameObjectId);
 
 	public void Cancel()
 	{
@@ -175,7 +168,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime
 
     internal bool TryHoldFailedAttempt(string reason)
     {
-        if (FarmingPlan?.HoldOnFailure != true) return false;
+        if (FarmingPlan?.SaveUse != SaveUse.Attached) return false;
         StatusLine = $"{reason}；FSD 已停止，保留副本與存檔，等待現場觀察。";
         StatusIsError = true;
         Navigator.CancelAll();

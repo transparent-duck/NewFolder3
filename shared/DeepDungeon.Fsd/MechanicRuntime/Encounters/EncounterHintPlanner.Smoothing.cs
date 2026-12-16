@@ -1,6 +1,6 @@
-using DeepDungeon.MechanicPlanning;
+using PreEcho.Planning;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 public sealed partial class EncounterHintPlanner
 {

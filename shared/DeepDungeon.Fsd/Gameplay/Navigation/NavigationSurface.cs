@@ -1,7 +1,7 @@
 using System.Numerics;
 using Gameplay.Dalamud.World;
 using Gameplay.Dalamud.Movement;
-using MasterPlayer.MechanicRuntime;
+using PreEcho;
 
 namespace Gameplay.Dalamud.Navigation;
 
@@ -14,7 +14,7 @@ public sealed partial class NavigationSurface : INavSurface, IDisposable
     private Func<EncounterPlanningSnapshot?> _snapshotProvider;
     private readonly Func<ulong> _playerId;
     private readonly Func<float> _movementSpeed;
-    private Action<string, object> _record;
+    private Action<string, object>? _record;
     private readonly DirectMovementController _direct = new("navigation");
     // Candidate traversal and the provisional approach can run concurrently.
     // Reset cancels the traversal before its search workspace is reused.
@@ -36,7 +36,6 @@ public sealed partial class NavigationSurface : INavSurface, IDisposable
     private Vector2 _lastDirection;
     private DateTime _lastDiag;
     private string _lastDiagState = "";
-    private string? _failure;
     private bool _disposed, _inputLocked;
     private NavigationGoal _goal;
     private Vector3 _commandedTarget;
@@ -46,7 +45,7 @@ public sealed partial class NavigationSurface : INavSurface, IDisposable
         Func<ulong>? playerId = null, Func<float>? movementSpeed = null)
     {
         _mapProvider = mapProvider;
-        _record = record ?? ((_, _) => { });
+        _record = record;
         _snapshotProvider = snapshotProvider ?? throw new ArgumentNullException(nameof(snapshotProvider));
         _playerId = playerId ?? (() => (ulong)(Service.LocalPlayer?.GameObjectId ?? 0));
         _direct.ObserveUserInput = true;
@@ -57,11 +56,14 @@ public sealed partial class NavigationSurface : INavSurface, IDisposable
         NativeNavigationOutput.GuardWalkInput(_direct);
         _direct.AfterWalkInput = OnNativeWrite;
     }
+    internal float MovementSpeed => _movementSpeed();
+    internal EscapeField? Escape { get; set; }
+    internal Vector3? UnsafeStep { get; private set; }
     internal bool NeedsSafetyPlan => MechanicExecutionState.MovementBlocked
         || _snapshotProvider() is { RequiresTimedPlanning: true, BossDead: false } snap
         && snap.Territory == (ushort)Service.ClientState.TerritoryType;
 
-    internal string? Failure => _failure;
+    internal string? Failure => _failure.Reason;
     internal string Status => _lastDiagState;
     internal string Solver => _planDiagnostics.Solver ?? "none";
     internal INavigationGrid? DutyTerrain => _mapProvider();
@@ -98,24 +100,23 @@ public sealed partial class NavigationSurface : INavSurface, IDisposable
         Cancel();
         _mapProvider = terrain;
         _snapshotProvider = snapshot;
-        _record = record ?? IgnoreRecord;
+        _record = record;
     }
-    private static void IgnoreRecord(string _, object data) { }
 
     public NavigationReceipt StayInRegion(NavigationRegionGoal region, ulong targetId, Vector3 targetPos,
         float approachRadius, float holdRadius, float sightOffset = 0)
     {
-        StayInRegion(region, targetId, targetPos, PlayerPosition, approachRadius, holdRadius, sightOffset);
-        return Receipt;
+        return StayInRegion(region, targetId, targetPos, PlayerPosition, approachRadius, holdRadius, sightOffset);
     }
 
-    internal NavigationState StayInRegion(NavigationRegionGoal region, ulong id, Vector3 target,
+    internal NavigationReceipt StayInRegion(NavigationRegionGoal region, ulong id, Vector3 target,
         Vector3 player, float approach, float hold, float yOffset)
     {
         if (_activeRegion != region || region.TargetId != id) Cancel();
         _activeRegion = region;
         region.Observe(id, target, approach, hold, yOffset);
-        return NavigateCore(new(target, approach), player, null, region);
+        NavigateCore(new(target, approach), player, null, region);
+        return Receipt;
     }
 
     public NavigationState Navigate(Vector3 dest, Vector3 playerPos, float arrivalRadius, NavigationPath? path = null)
@@ -207,14 +208,16 @@ public sealed partial class NavigationSurface : INavSurface, IDisposable
             InvalidatePlanning(DateTime.UtcNow);
             DropRoute();
         }
+        UnsafeStep = null;
         var state = Step(goal, playerPos, path, region, terrain);
-        var status = region?.Exhaustion != null ? NavigationStatus.Unreachable :
-            _failure != null || state == NavigationState.Failed ? NavigationStatus.Failed :
-            manual || _observed.ForcedMovement || _inputLocked ? NavigationStatus.Blocked :
-            state == NavigationState.Arrived ? NavigationStatus.Arrived :
-            state == NavigationState.Moving ? NavigationStatus.Moving : NavigationStatus.Planning;
-        Receipt = new(status, !manual, _snapshot?.RequiresTimedPlanning == true,
-            RemainingDistance(goal.Position, goal.Radius, playerPos), region?.Exhaustion, _failure);
+        // Classify only current, usable evidence. A rejected replacement can coexist
+        // with a valid route, and a region scan may span many planning slices.
+        var exhausted = region?.ApplicableExhaustion(terrain ?? _observedMap, playerPos);
+        Receipt = NavigationReceipt.FromStep(state, manual, _observed.ForcedMovement || _inputLocked,
+            UnsafeStep.HasValue || _snapshot?.RequiresTimedPlanning == true, RemainingDistance(goal.Position, goal.Radius, playerPos),
+            exhausted, _failure.Result, region?.SearchProgress.Expanded ?? 0, Failure, _failure.Id)
+            with { PendingPlanId = _pendingPlan?.Generation == _generation ? _pendingPlan.Id : null,
+                FixedNoPath = _fixedMiss.HasValue && state == NavigationState.StuckRepathing };
         return state;
     }
 
@@ -231,7 +234,7 @@ public sealed partial class NavigationSurface : INavSurface, IDisposable
         if (snap is { BossDead: true })
         {
             // The encounter has ended, but its terrain still connects the player to the exit.
-            if (!snap.Arena.Contains(new DeepDungeon.MechanicGeometry.WPos(playerPos.X, playerPos.Z) - snap.ArenaCenter)) snap = null;
+            if (!snap.Arena.Contains(new PreEcho.Geometry.WPos(playerPos.X, playerPos.Z) - snap.ArenaCenter)) snap = null;
             else
             {
                 if (_completedTerrain?.EncounterId != snap.EncounterId)
@@ -252,7 +255,7 @@ public sealed partial class NavigationSurface : INavSurface, IDisposable
             InvalidatePlanning(now);
             // On the first hazard frame the timed solver can assess the remaining
             // spatial route against the new hazards before searching for a detour.
-            if (!(snap is { UsesDutyTerrain: true } && _snapshot == null && _route is { Reason: "astar" }))
+            if (!(snap is { UsesDutyTerrain: true } && _snapshot == null && _route is { PlanResult: NavigationPlanResult.SpatialPath }))
                 DropRoute();
         }
         var constraintsChanged = snap != null && (!snap.HasSameMovementConstraints(_snapshot) ||
@@ -299,7 +302,8 @@ public sealed partial class NavigationSurface : INavSurface, IDisposable
             _nextReplan = now;
             if (constraintsChanged && snap != null) CancelSupersededEncounterPlan(snap, now);
             if (!NavigationPlanner.ArenaChanged(_routeSnapshot, snap) && _route is { } route && !NavigationPlanner.CanStart(route, _observed,
-                _follower.CopyForPrediction().Step(_observed), snap, _currentTerrain, speed, ReplanInterval.TotalSeconds, _routeSnapshot))
+                NavigationPlanner.Follow(_follower.CopyForPrediction(), _observed, _currentTerrain),
+                snap, _currentTerrain, speed, ReplanInterval.TotalSeconds, _routeSnapshot))
                 DropRoute();
         }
         // Keep ownership of the enemy, but suspend the approach while every
@@ -316,10 +320,23 @@ public sealed partial class NavigationSurface : INavSurface, IDisposable
         bool canApproach = region != null && ReferenceEquals(region, AttackRegion) && map != null
             && snap == null && !heldForDisplacement
             && !new NavigationRange(arrivalRadius).Contains(playerPos, dest);
-        if (_route is { Reason: "attack-approach" } approach && (!canApproach ||
+        if (_route is { PlanResult: NavigationPlanResult.AttackApproach } approach && (!canApproach ||
             !AttackApproachMakesProgress(approach, new(dest.X, dest.Z))))
             DropRoute();
         CompleteBackgroundPlan(now, speed, snap, canApproach);
+        if (_fixedMiss is { } miss)
+        {
+            if (snap == null && region == null && path == null && goal.EncounterId == 0 &&
+                miss.Matches(map, new(playerPos.X, playerPos.Z), new(dest.X, dest.Z), arrivalRadius))
+            {
+                ReleaseDirect();
+                Diag(now, "fixed-no-path");
+                return NavigationState.StuckRepathing;
+            }
+            _fixedMiss = null;
+            _failure = default;
+            _nextReplan = now;
+        }
         if ((region != null || _pendingPlan == null)
             && (now >= _nextReplan || (region is { Searching: true } && snap == null)))
         {
@@ -342,9 +359,10 @@ public sealed partial class NavigationSurface : INavSurface, IDisposable
             }
         }
         if (_route == null)
-        { ReleaseDirect(); Diag(now, _failure ?? "planning"); return NavigationState.StuckRepathing; }
-        var command = _follower.Step(_observed);
-        if ((NavigationPlanner.ArenaChanged(_routeSnapshot, snap) || _route.ReplanAtEnd && command.Kind == NavigationCommandKind.Move) &&
+        { ReleaseDirect(); Diag(now, Failure ?? "planning"); return NavigationState.StuckRepathing; }
+        var command = NavigationPlanner.Follow(_follower, _observed, _currentTerrain);
+        if (!_route.Timed && command.Kind == NavigationCommandKind.Replan ||
+            (NavigationPlanner.ArenaChanged(_routeSnapshot, snap) || _route.ReplanAtEnd && command.Kind == NavigationCommandKind.Move) &&
             !NavigationPlanner.CanStart(_route, _observed, command, snap, _currentTerrain, speed, ReplanInterval.TotalSeconds, _routeSnapshot))
         {
             DropRoute(); ReleaseDirect(); _nextReplan = now;
@@ -355,13 +373,23 @@ public sealed partial class NavigationSurface : INavSurface, IDisposable
         try
         {
             if (UserMovementInput.IsActive) { ReleaseDirect(); return NavigationState.Moving; }
+            // A live timed route already accounts for actual impacts. Apply
+            // prospective risk only to voluntary steps on the spatial route.
+            if (Escape is { } field && !_route.Timed && command.Kind == NavigationCommandKind.Move &&
+                !field.AllowsStep(playerPos, _commandedTarget, now, out var step))
+            {
+                UnsafeStep = step;
+                ReleaseDirect();
+                Diag(now, "waiting-for-escape-window");
+                return NavigationState.Moving;
+            }
             NativeNavigationOutput.Apply(_direct, command, playerPos);
             _movingNow = command.Kind == NavigationCommandKind.Move;
             _issuedPlanId = _adoptedPlanId;
         }
         catch (Exception ex)
         {
-            _failure = ex.Message; ReleaseDirect(); _nextReplan = now;
+            _failure = (NavigationPlanResult.Unavailable, 0, ex.Message); ReleaseDirect(); _nextReplan = now;
             Diag(now, "controller-unavailable"); return NavigationState.StuckRepathing;
         }
         if (command.Kind == NavigationCommandKind.Replan)
@@ -373,7 +401,7 @@ public sealed partial class NavigationSurface : INavSurface, IDisposable
         if (command.Correction is { } corrected)
         {
             _observation.CorrectPosition(corrected);
-            _record("coord-endpoint-correction", new { planId = _adoptedPlanId,
+            _record?.Invoke("coord-endpoint-correction", new { planId = _adoptedPlanId,
                 fromX = playerPos.X, fromZ = playerPos.Z, toX = corrected.X, toZ = corrected.Y });
         }
         if (command.Kind == NavigationCommandKind.Move)
@@ -384,12 +412,16 @@ public sealed partial class NavigationSurface : INavSurface, IDisposable
         }
         if (_observed.MovementLocked || _observed.ForcedMovement)
         { Diag(now, _observed.ForcedMovement ? "native-displacement" : "movement-locked"); return NavigationState.Moving; }
-        var inside = snap == null || snap.Arena.Contains(new DeepDungeon.MechanicGeometry.WPos(playerPos.X, playerPos.Z) - snap.ArenaCenter);
+        var inside = snap == null || snap.Arena.Contains(new PreEcho.Geometry.WPos(playerPos.X, playerPos.Z) - snap.ArenaCenter);
         var arrived = !covered && (region?.Holding ?? (inside && new NavigationRange(arrivalRadius).HasArrived(playerPos, dest)));
         Diag(now, arrived ? "holding-in-range" : command.Kind == NavigationCommandKind.Complete ? "replanning" : "waiting-seg");
         if (command.Kind == NavigationCommandKind.Complete && !arrived)
         {
-            if (_route is { Reason: "attack-approach" }) DropRoute();
+            // A partial walk to a snapped endpoint cannot continue once the
+            // follower has finished it. Let the next fixed query stand on its own.
+            if (_route is { PlanResult: NavigationPlanResult.AttackApproach } ||
+                snap == null && region == null && _route is { PlanResult: NavigationPlanResult.SpatialPath })
+                DropRoute();
             _nextReplan = now;
             return NavigationState.StuckRepathing;
         }
@@ -434,7 +466,7 @@ public sealed partial class NavigationSurface : INavSurface, IDisposable
         if (_observed.NativeInputAllowed == false) _inputDeniedAt = now;
         if (_observed.MovementLocked || _observed.NativeInputAllowed != true) return false;
 
-        _record("coord-displacement-walk-release", new
+        _record?.Invoke("coord-displacement-walk-release", new
         {
             previous.ActionId, previous.GlobalSequence,
             receivedAt = previous.ReceivedAt == default ? (DateTime?)null : previous.ReceivedAt,
@@ -451,12 +483,24 @@ public sealed partial class NavigationSurface : INavSurface, IDisposable
         if (AttackRegion is { } attack && _activeRegion == attack && attack.TargetId == targetId) Cancel();
     }
 
+    // Temporarily stop approaching A to sustain damage on B. The next
+    // observation still validates A's rejected lines against both endpoints.
+    internal void PauseAttack()
+    {
+        if (_activeRegion == null || _activeRegion != AttackRegion) return;
+        _activeRegion.Invalidate();
+        _activeRegion = null;
+        AttackSuspended?.Invoke();
+        Cancel();
+    }
+
     public void Cancel()
     {
         _avoidAnchor = null;
         _attackRangeCovered = false;
         _manualInput = false;
         Receipt = default;
+        UnsafeStep = null;
         VNavSession.ReleaseNavigation(this);
         if (_activeRegion is { } active)
         {
@@ -466,7 +510,7 @@ public sealed partial class NavigationSurface : INavSurface, IDisposable
         }
         if (_route != null || _direct.Enabled) Diag(DateTime.UtcNow, "cancel-requested");
         InvalidatePlanning(default);
-        _preparedPath = null; _failure = null; _observedMap = null;
+        _preparedPath = null; _observedMap = null;
         DropRoute();
         // Keep observation history through claim changes and pending-effect gaps.
         ReleaseDirect();

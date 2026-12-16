@@ -1,6 +1,6 @@
 using System.Numerics;
 
-namespace DeepDungeon.MechanicPlanning;
+namespace PreEcho.Planning;
 
 // Shared event layers, controls, score, transition budget and fallback. The
 // switch changes frontier selection only: bounded beam or sampled best-near tree.

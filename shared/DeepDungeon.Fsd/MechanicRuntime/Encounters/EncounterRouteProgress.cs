@@ -1,6 +1,6 @@
 using System.Numerics;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 // Shared, native-free timing rule for a physical waypoint follower. A distance
 // tolerance may complete a late segment, but cannot start the next one early.

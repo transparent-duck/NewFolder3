@@ -1,4 +1,4 @@
-namespace DeepDungeon.MechanicGeometry;
+namespace PreEcho.Geometry;
 
 // ray-shape intersection functions return parameter along ray dir of intersection point; if intersection does not happen, they return float.MaxValue
 // rayDir is assumed to be normalized

@@ -18,7 +18,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Helpers
         public static unsafe bool CanDispatchItemRequest()
         {
             var manager = ActionManager.Instance();
-            return !MasterPlayer.MechanicRuntime.MechanicExecutionState.ActionsBlocked
+            return !PreEcho.MechanicExecutionState.ActionsBlocked
                 && manager != null && manager->AnimationLock <= 0;
         }
 

@@ -1,6 +1,6 @@
-using DeepDungeon.MechanicGeometry;
+using PreEcho.Geometry;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 public enum DisplacementKind { None, AwayFromOrigin, TowardsOrigin, DirBackward, DirForward, DirLeft, DirRight }
 public readonly record struct DisplacementWall(WPos Vertex1, WPos Vertex2);
@@ -165,7 +165,8 @@ internal static class EncounterDisplacement
             new(from.X, from.Y), prediction.Source.Origin, prediction.Source.Direction))
             && (prediction.Source.IgnoreImmunes || prediction.PathDependentImmunityStatus == 0
                 || snapshot.PathMechanic?.GrantsImmunity(branch, prediction.PathDependentImmunityStatus) != true);
-        if (!affected) return new ForcedDisplacement(from, from, at, at, at);
+        if (!affected) return new ForcedDisplacement(from, from, at, at, at)
+            { LockedUntil = at + prediction.Timing.InputLockDuration };
         if (!prediction.Timing.Available) return null;
         var landing = Project(snapshot, prediction, from, branch);
         var duration = prediction.PullSpeed > 0 ? Vector2.Distance(from, landing) / prediction.PullSpeed : prediction.Timing.Duration;

@@ -1,9 +1,9 @@
 using System.Diagnostics;
 using System.Numerics;
 using System.Threading;
-using Candidate = MasterPlayer.MechanicRuntime.GridAStar.Search.Candidate;
+using Candidate = PreEcho.GridAStar.Search.Candidate;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 public readonly record struct NavigationRegionProgress(long Id, DateTime StartedUtc, Vector3 Target,
     int Slices, double ComputeMs, int Expanded, int Projections, int MissingGround, GridSearchStatus Status,
@@ -29,6 +29,8 @@ internal sealed class NavigationRegionSearch
     private bool _unresolved, _usedFallback;
     private readonly List<Vector3> _points = new();
     private Vector3 _searchTarget;
+    private Vector3 _candidateTarget;
+    private bool _targetMoved;
     private readonly Func<Vector3, bool> _sampled;
     private readonly Func<Action, Task>? _schedule;
     private NavigationRegionGoal _goal;
@@ -152,25 +154,25 @@ internal sealed class NavigationRegionSearch
 
         // Only reuse the part ahead of the player. Prefer the shortest retained
         // prefix, so a patrol never leaves a growing trail of obsolete endpoints.
-        int join = points.Length - 1;
-        while (join >= 0 && !map.CanTraverse(player, points[join])) --join;
         if (map.CanTraverse(player, stand))
         {
             _goal.SetPath(new(map, [player, stand]));
         }
         else
         {
-            if (join < 0) return false;
-            int exit = join;
-            while (!map.CanTraverse(points[exit], stand))
+            if (path.Join(map, player) is not { } join) return false;
+            var tail = join.Aim;
+            int next = join.Next;
+            int exit = next;
+            while (!map.CanTraverse(tail, stand))
             {
-                if (exit + 1 == points.Length || !map.CanTraverse(points[exit], points[exit + 1]))
-                    return false;
-                ++exit;
+                if (exit == points.Length || !map.CanTraverse(tail, points[exit])) return false;
+                tail = points[exit++];
             }
-            var route = new Vector3[exit - join + 3];
+            var route = new Vector3[exit - next + 3];
             route[0] = player;
-            Array.Copy(points, join, route, 1, exit - join + 1);
+            route[1] = join.Aim;
+            Array.Copy(points, next, route, 2, exit - next);
             route[^1] = stand;
             _goal.SetPath(new(map, route));
         }
@@ -218,7 +220,8 @@ internal sealed class NavigationRegionSearch
         if (_traversal is { Busy: true }) { _goal.RefreshNextObservation(); return; }
         var stamp = Stopwatch.GetTimestamp();
         _searchStart = player;
-        _searchTarget = _goal.Target;
+        _candidateTarget = _searchTarget = _goal.Target;
+        _targetMoved = false;
         _searchId = _goal.SearchProgress.Id + 1;
         _searchStarted = now;
         _slices = _projections = _missingGround = _checked = 0;
@@ -241,6 +244,22 @@ internal sealed class NavigationRegionSearch
     private GridSearchStatus Step(INavigationGrid map, CancellationToken token)
     {
         var stamp = Stopwatch.GetTimestamp();
+        // Keep the worker's original disk and ordering. Only the native checks
+        // on this slice need the latest observed enemy position.
+        if (_goal.TrackMovingTarget && _candidateTarget != _goal.Target)
+        {
+            _targetMoved = true;
+            _candidateTarget = _goal.Target;
+            if (float.IsFinite(_fallbackCost))
+            {
+                var stand = _fallbackCandidate is { } c ? _grounded[c.Position].Point : _searchStart;
+                if (_goal.Accept(stand, _candidateTarget, _goal.Hold, _fallbackCandidate == null ? 0 : StandClearance) != true)
+                {
+                    _fallbackCandidate = null;
+                    _fallbackCost = float.PositiveInfinity;
+                }
+            }
+        }
         // The exact player position is not a cell centre. It can be the
         // cheapest valid outer stand even if every nearby centre fails.
         if (++_slices == 1 && Consider(null, _searchStart)) return GridSearchStatus.Found;
@@ -261,7 +280,7 @@ internal sealed class NavigationRegionSearch
                 {
                     var p = next.Position;
                     float limit = _goal.Approach + NavigationRegionGoal.GroundProjectionTolerance;
-                    if (Vector2.DistanceSquared(new(p.X, p.Z), new(_searchTarget.X, _searchTarget.Z)) > limit * limit)
+                    if (Vector2.DistanceSquared(new(p.X, p.Z), new(_candidateTarget.X, _candidateTarget.Z)) > limit * limit)
                         continue;
                 }
                 _candidate = next;
@@ -280,7 +299,7 @@ internal sealed class NavigationRegionSearch
             }
             var (point, valid) = _grounded[_candidate.Value.Position];
             if (valid && Consider(_candidate, point)) return GridSearchStatus.Found;
-            if (!valid && Vector2.Distance(new(point.X, point.Z), new(_searchTarget.X, _searchTarget.Z)) <= _goal.Hold)
+            if (!valid && Vector2.Distance(new(point.X, point.Z), new(_candidateTarget.X, _candidateTarget.Z)) <= _goal.Hold)
                 _unresolved = true;
             _candidate = null;
         }
@@ -294,13 +313,13 @@ internal sealed class NavigationRegionSearch
         var stand = current ? _searchStart : point;
         float clearance = current ? 0 : StandClearance;
         if (candidate != null) ++_checked;
-        var inner = _goal.Accept(stand, _searchTarget, _goal.Approach, clearance);
+        var inner = _goal.Accept(stand, _candidateTarget, _goal.Approach, clearance);
         if (inner == true) return true;
         _unresolved |= inner == null;
         // Extending the range cannot clear the same blocked sight line.
-        if (cost < _fallbackCost && _goal.CanExtendRange(stand, _searchTarget, clearance))
+        if (cost < _fallbackCost && _goal.CanExtendRange(stand, _candidateTarget, clearance))
         {
-            var outer = _goal.Accept(stand, _searchTarget, _goal.Hold, clearance);
+            var outer = _goal.Accept(stand, _candidateTarget, _goal.Hold, clearance);
             if (outer == true) { _fallbackCandidate = candidate; _fallbackCost = cost; }
             _unresolved |= outer == null;
         }
@@ -321,6 +340,8 @@ internal sealed class NavigationRegionSearch
             _usedFallback = true;
             return GridSearchStatus.Found;
         }
+        // Mixed observations cannot prove exhaustion, even if the enemy returned.
+        if (_targetMoved) return GridSearchStatus.Cancelled;
         _failure = _unresolved ? "reachable-position-observation-unavailable" : "no-reachable-goal";
         return _unresolved ? GridSearchStatus.Unavailable : GridSearchStatus.Exhausted;
     }

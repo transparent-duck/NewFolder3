@@ -1,6 +1,6 @@
 using System.Numerics;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 /// <summary>Observed response to ordinary input. Infinity represents an unmeasured, instantaneous response.</summary>
 public readonly record struct NavigationMotion(float Acceleration)

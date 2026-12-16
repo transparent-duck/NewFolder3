@@ -1,6 +1,6 @@
-using DeepDungeon.MechanicGeometry;
+using PreEcho.Geometry;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 internal sealed class OrthosKaliya() : OrthosEncounter(new(-600, -300), new ArenaBoundsCircle(20))
 {
@@ -9,19 +9,25 @@ internal sealed class OrthosKaliya() : OrthosEncounter(new(-600, -300), new Aren
     private static readonly ShapeDistance[] Field = [new SDCircle(new(-600, -300), 5)];
     private ulong _magnetDrone;
     private DateTime _stunAt;
+    private KnockbackPrediction? _magnet;
+    private DateTime MagnetAt => _stunAt.AddSeconds(32d / 30);
     private EncounterHazard? _cannonPreview;
     private EncounterHazard? _ringPreview;
 
+    internal override ExecutionRestrictions Restrictions(EncounterContext world) =>
+        world.Active && world.LocalPlayer.Status(2656).HasValue ? ExecutionRestrictions.Movement : ExecutionRestrictions.None;
+
     // The local tether identifies the drone. A helper can deliver its
     // magnetism effect and own the corresponding animation clock.
-    internal override ulong DisplacementForecastActor(MechanicEventActionEffect effect) =>
+    internal override ulong DisplacementForecastActor(ActionResolution effect) =>
         effect.ActionId is 31430 or 31431 && _magnetDrone != 0 ? _magnetDrone : effect.CasterId;
 
-    protected override void Observe(EncounterContext world, MechanicFeedEvent signal, DateTime at)
+    protected override void Observe(EncounterContext world, EncounterEvent signal, DateTime at)
     {
-        if (signal is MechanicEventTether { TetherId: 38 } tether && tether.TargetId == world.Frame.LocalPlayerId)
+        if (signal is ActorCue { Category: EncounterControlCategory.Tether, Code: 38 } tether && tether.TargetId == world.Frame.LocalPlayerId)
         {
             _magnetDrone = tether.SourceId;
+            _magnet = null;
             _stunAt = at.AddSeconds(10);
             // The tether already identifies the upcoming ring and volley.
             // Use the first observed time for each until its own cast arrives.
@@ -32,13 +38,19 @@ internal sealed class OrthosKaliya() : OrthosEncounter(new(-600, -300), new Aren
         }
         // The tether ends when stun 2656 starts. Retain the origin until the
         // helper's later action effect has been matched to this forecast.
-        if (signal is MechanicEventTetherCancel cancel && cancel.SourceId == _magnetDrone)
-            _stunAt = default;
-        if (signal is MechanicEventActionEffect { ActionId: 31430 or 31431 } effect &&
-            effect.Displaces(world.Frame.LocalPlayerId))
+        if (signal is ActorCue { Category: EncounterControlCategory.TetherCancel } cancel && cancel.SourceId == _magnetDrone)
+        {
+            _stunAt = at;
+            if (_magnet is { } m) _magnet = m with { Source = m.Source with { Activation = MagnetAt } };
+        }
+        // A local resolution consumes the forecast even if no motion was
+        // applied. The subsequent volley also closes this sequence.
+        if (_magnetDrone != 0 && signal is ActionResolution { ActionType: 1 } effect &&
+            (effect.ActionId is 31430 or 31431 && effect.Targets.Any(t => t.Id == world.Frame.LocalPlayerId) ||
+             effect.ActionId is 31432 or 32930 && at >= MagnetAt))
         {
             _magnetDrone = 0;
-            _stunAt = default;
+            _magnet = null;
         }
     }
 
@@ -57,23 +69,23 @@ internal sealed class OrthosKaliya() : OrthosEncounter(new(-600, -300), new Aren
                 // The combined volley crosses the arena. Each weapon drone
                 // contributes one forward line extending 41 m past its hitbox.
                 if (_ringPreview == null) _cannonPreview = null;
-                cast.BindImpact(new SDRect(cast.Location, cast.Rotation, 41 + world.Actor(cast.Caster)!.HitboxRadius, 0, 2.5f));
+                cast.BindImpact(new SDRect(cast.Location, cast.Rotation, 41 + world.Actor(cast.Caster)!.Value.HitboxRadius, 0, 2.5f));
                 break;
             case 32933: case 32934: case 32935:
-                cast.BindImpact(new SDCone(cast.Location, 25 + world.Actor(cast.Caster)!.HitboxRadius,
+                cast.BindImpact(new SDCone(cast.Location, 25 + world.Actor(cast.Caster)!.Value.HitboxRadius,
                     cast.Rotation, (cast.Action == 32933 ? 60f : 90f).Degrees())); break;
         }
     }
     internal override EncounterPlanningSnapshot Capture(EncounterContext world)
     {
         var snapshot = base.Capture(world);
-        var boss = world.Boss!;
+        var boss = world.RequiredBoss;
         if (_ringPreview is { } ring && ring.Activation >= world.Frame.Now &&
             _cannonPreview is { } volley && volley.Activation >= world.Frame.Now)
             snapshot = snapshot with { Hazards = [..snapshot.Hazards, ring, volley] };
         else if (_cannonPreview is { } cross && cross.Activation >= world.Frame.Now)
             snapshot = snapshot with { Hazards = [..snapshot.Hazards, cross] };
-        bool field = boss.Statuses.Any(s => s.Id == 3420);
+        bool field = boss.Status(3420).HasValue;
         if (field)
             snapshot = snapshot with { StaticObstacles = Field };
         if (!field && boss.TargetId != world.Frame.LocalPlayerId && world.Actor(boss.TargetId) is { } tank)
@@ -88,23 +100,39 @@ internal sealed class OrthosKaliya() : OrthosEncounter(new(-600, -300), new Aren
                 snapshot = snapshot with { Hazards = [..snapshot.Hazards,
                     new(new SDCone(Feet(boss), 12, Angle.FromDirection(Feet(marked) - Feet(boss)), 45f.Degrees()),
                         cast.Finish, EncounterHazardKind.Impact, boss.EntityId) { ActionId = 31422 }] };
-        if (_stunAt < world.Frame.Now || world.Actor(_magnetDrone) is not { } drone) return snapshot;
-        var target = world.Player!;
-        uint droneCharge = Array.Find(drone.Statuses, s => s.Id is 3416 or 3417)?.Id ?? 0;
-        uint playerCharge = Array.Find(target.Statuses, s => s.Id is 3418 or 3419)?.Id ?? 0;
-        if (droneCharge == 0 || playerCharge == 0) return snapshot;
+        if (_stunAt != default && world.Frame.Now < _stunAt.AddSeconds(3))
+            snapshot = snapshot with { Hints = snapshot.Hints! with { WalkLock = (_stunAt, _stunAt.AddSeconds(3)) } };
+        return _magnet is { } magnet ? snapshot with { Knockbacks = [magnet] } : snapshot;
+    }
+
+    protected override void FrameEnded(EncounterContext world)
+    {
+        base.FrameEnded(world);
+        if (_magnetDrone == 0 || world.Actor(_magnetDrone) is not { } drone) return;
+        var target = world.LocalPlayer;
+        static uint Charge(in EncounterActor actor, uint first)
+        {
+            foreach (var slot in actor.Statuses.Span)
+                if (slot.Id == first || slot.Id == first + 1) return slot.Id;
+            return 0;
+        }
+        uint droneCharge = Charge(drone, 3416);
+        uint playerCharge = Charge(target, 3418);
+        if (droneCharge == 0 || playerCharge == 0) return;
         bool repel = droneCharge + 2 == playerCharge;
         var kind = repel ? DisplacementKind.AwayFromOrigin : DisplacementKind.TowardsOrigin;
         uint action = repel ? 31431u : 31430u;
-        // The launch is fixed by the three-second stun, 32 frames before
-        // the effect. Knockback 66 and Attract 78 both travel 10 m at 20 m/s.
+        if (_magnet is { } previous && previous.Source.ActionID == action && previous.Source.Origin == Feet(drone))
+            return;
+        // The polarity disappears before the effect. Keep the last observed
+        // direction and source until the local action resolves.
         var timeline = KnockbackMotionData.GetTimelineKey(action, 0x233C);
         var delay = KnockbackMotionData.ApplicationDelay(timeline);
         var timing = new KnockbackMotionTiming(delay ?? double.PositiveInfinity, .5, action, repel ? 66u : 78u,
-            TimelineKey: timeline) { EffectDelay = 32d / 30, InputLockDuration = 3 };
-        var source = new DisplacementSource(Feet(drone), 10, _stunAt, null, default, kind, 0, [], drone.EntityId, true, action, false);
-        return snapshot with { Knockbacks = [new(source, false, true, target.HitboxRadius, 0)
-            { Timing = timing, UnsafeLanding = new SDCircle(Center, 5.5f) }] };
+            TimelineKey: timeline);
+        var source = new DisplacementSource(Feet(drone), 10, MagnetAt, null, default, kind, 0, [], drone.EntityId, true, action, true);
+        _magnet = new KnockbackPrediction(source, false, true, target.HitboxRadius, 0)
+            { Timing = timing, UnsafeLanding = new SDCircle(Center, 5.5f) };
     }
 }
 
@@ -116,11 +144,11 @@ internal sealed class OrthosAdministrator() : OrthosEncounter(new(-300, -300), n
         31453 => new SDDonut(origin, 8, 40),
         _ => new SDRect(origin, facing, 40, 0, 2.5f)
     };
-    protected override void Observe(EncounterContext world, MechanicFeedEvent signal, DateTime at)
+    protected override void Observe(EncounterContext world, EncounterEvent signal, DateTime at)
     {
-        if (signal is not MechanicEventIcon { IconId: >= 390 and <= 392 } icon || world.Actor(icon.SourceId) is not { } actor) return;
+        if (signal is not ActorCue { Category: EncounterControlCategory.TargetIcon, Code: >= 390 and <= 392 } icon || world.Actor(icon.SourceId) is not { } actor) return;
         uint action = actor.OID switch { 0x3D24 => 31451, 0x3D25 => 31452, 0x3D26 => 31453, _ => 0 };
-        if (action != 0) Predict(action, actor.EntityId, Laser(action, Feet(actor), Facing(actor)), at.AddSeconds(7 + 3.5 * (icon.IconId - 390)));
+        if (action != 0) Predict(action, actor.EntityId, Laser(action, Feet(actor), Facing(actor)), at.AddSeconds(7 + 3.5 * (icon.Code - 390)));
     }
 
     protected override void CastStarted(EncounterContext world, in EncounterCast cast)
@@ -190,12 +218,14 @@ internal sealed class OrthosExcalibur() : OrthosEncounter(new(-600, -300), new A
                     }
                 _first = false;
                 _longBlades = false;
-                _strike = cast.Finish.AddSeconds(2.5);
+                _strike = cast.Finish.AddSeconds(.58);
                 break;
             case 31329: case 31330: _nextFire = cast.Action == 31329; break;
             case 32701: case 31353:
                 _longBlades = true;
-                _strike = cast.Finish.AddSeconds(3.4);
+                // The opening divide recalls swords immediately. Later volleys
+                // wait through the elemental cast before the swords return.
+                _strike = cast.Finish.AddSeconds(cast.Action == 32701 ? 3.75 : 13.38);
                 if (cast.Action == 32701) cast.BindImpact(new SDRect(cast.Location, cast.Rotation, 40, 0, DivideHalfWidth));
                 break;
             case 31334:
@@ -266,10 +296,10 @@ internal sealed class OrthosExcalibur() : OrthosEncounter(new(-600, -300), new A
         base.FrameEnded(world);
         if (!_longBlades || _blades.Count == 0) return;
         // The status and actor orientation can settle on different frames.
-        foreach (var actor in world.Frame.Actors)
+        foreach (ref readonly var actor in world.Frame.Actors)
         {
             if (actor.OID != 0x3CFD) continue;
-            foreach (var status in actor.Statuses)
+            foreach (var status in actor.Statuses.Span)
             {
                 if (status is not { Id: 2552, Extra: 0x219 or 0x21A }) continue;
                 var blade = BladeFrom(actor.EntityId) ?? BladeOnAxis(Facing(actor).ToDirection());
@@ -278,9 +308,9 @@ internal sealed class OrthosExcalibur() : OrthosEncounter(new(-600, -300), new A
         }
     }
 
-    protected override void Observe(EncounterContext world, MechanicFeedEvent signal, DateTime at)
+    protected override void Observe(EncounterContext world, EncounterEvent signal, DateTime at)
     {
-        if (signal is not MechanicEventActionEffect effect) return;
+        if (signal is not ActionResolution effect) return;
         switch (effect.ActionId)
         {
             case 31334: _strike = default; break;
@@ -292,7 +322,7 @@ internal sealed class OrthosExcalibur() : OrthosEncounter(new(-600, -300), new A
     internal override EncounterPlanningSnapshot Capture(EncounterContext world)
     {
         var snapshot = base.Capture(world);
-        bool fire = world.Player!.Statuses.Any(s => s.Id == 3410), ice = world.Player.Statuses.Any(s => s.Id == 3411);
+        bool fire = world.LocalPlayer.Status(3410).HasValue, ice = world.LocalPlayer.Status(3411).HasValue;
         var zones = new List<EncounterHazard>(snapshot.Hazards);
         if (_divide is { } divide && divide.At >= world.Frame.Now)
         {

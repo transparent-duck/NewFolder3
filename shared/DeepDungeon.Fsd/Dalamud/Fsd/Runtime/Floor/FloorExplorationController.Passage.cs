@@ -1,4 +1,4 @@
-using MasterPlayer.MechanicRuntime;
+using PreEcho;
 using DeepDungeon.Fsd.Core;
 using DeepDungeon.Fsd.Runtime;
 using FFXIVClientStructs.FFXIV.Client.Game.InstanceContent;
@@ -46,7 +46,7 @@ internal sealed partial class FloorExplorationController
             if (actorId != 0) return;
             actorId = actor.GameObjectId;
         }
-        RecordReplayEvent("false-passage-observed", new { floor = Floor, actorId, logMessageId = 9217, player.Position,
+        RecordReplayEvent?.Invoke("false-passage-observed", new { floor = Floor, actorId, logMessageId = 9217, player.Position,
             sceneObservation = DeepDungeon.Fsd.Dalamud.GameState.DeepDungeonSceneObservation.CaptureCurrent() });
     }
 }

@@ -1,7 +1,7 @@
 using System.Numerics;
 using System.Threading;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 /// <summary>Reusable, distance-bounded ground search for one walking interval.</summary>
 internal sealed class EncounterReachablePaths

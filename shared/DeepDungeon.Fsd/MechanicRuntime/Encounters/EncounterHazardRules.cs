@@ -1,5 +1,5 @@
-using DeepDungeon.MechanicGeometry;
-namespace MasterPlayer.MechanicRuntime;
+using PreEcho.Geometry;
+namespace PreEcho;
 
 internal static class EncounterHazardRules
 {

@@ -1,6 +1,6 @@
 using Clipper2Lib;
 
-namespace DeepDungeon.MechanicGeometry;
+namespace PreEcho.Geometry;
 
 // utility for simplifying and performing boolean operations on complex polygons
 [SkipLocalsInit]

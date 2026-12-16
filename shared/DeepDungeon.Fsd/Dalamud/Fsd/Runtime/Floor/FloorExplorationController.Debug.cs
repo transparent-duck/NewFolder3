@@ -15,7 +15,6 @@ internal sealed record FloorWorkDebugSnapshot(
     HashSet<int> CompletedRooms,
     IReadOnlyList<ObjectiveSite> Work)
 {
-    public int CurrentRoomIdx => 0;
     public int? CurrentTargetRoom => Work.Count > 0 && Work[0].RoomIndex >= 0 ? Work[0].RoomIndex : null;
 }
 
@@ -58,7 +57,7 @@ internal sealed partial class FloorExplorationController
             foreach (var room in NormalGraph.ReachableRooms)
                 if (_coverage.IsRoomCovered(room))
                     visited.Add(room);
-        return new(_phase, _coordPipeline?.CurrentObjective.ToString() ?? "None", _status,
+        return new(_phase, CurrentObjective.ToString(), _status,
             floor?.LatestHoardCount ?? 0, floor?.EvidenceState ?? HoardEvidenceState.Disabled,
             floor?.ExactHoardPosition, rooms, visited, work);
     }

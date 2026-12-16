@@ -1,7 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using DeepDungeon.Fsd.Dalamud.Items;
-using MasterPlayer.MechanicRuntime;
+using PreEcho;
 
 namespace DeepDungeon.Fsd.Dalamud.GameState
 {

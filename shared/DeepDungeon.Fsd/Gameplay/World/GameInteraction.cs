@@ -65,7 +65,7 @@ namespace Gameplay.Dalamud.World
             trace = default;
             try
             {
-                if (MasterPlayer.MechanicRuntime.MechanicExecutionState.ActionsBlocked)
+                if (PreEcho.MechanicExecutionState.ActionsBlocked)
                 { failure = "mechanic-action-restriction"; return false; }
                 var lp = Service.LocalPlayer;
                 if (lp == null) return false;

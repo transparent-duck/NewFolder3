@@ -2,16 +2,19 @@ using System.Numerics;
 using global::Dalamud.Game.ClientState.Objects.Types;
 using DeepDungeon.Fsd.Dalamud.Runtime.Helpers;
 using DeepDungeon.Fsd.Dalamud.Runtime.Navigation;
-using MasterPlayer.MechanicRuntime;
+using PreEcho;
 
 namespace DeepDungeon.Fsd.Dalamud.Runtime.Combat;
 
-internal readonly record struct CombatTargetRequest(RunContext? Context, bool BossFloor, bool InCombat,
+internal readonly record struct CombatTargetRequest(RunContext Context, bool InCombat,
     bool PassageOpen, float Range, EncounterPlanningSnapshot? Snapshot)
 {
     public Vector3? SightOrigin { get; init; }
-    public bool Allowed(IBattleChara target) => Context?.IsAttackTargetAllowed(target, InCombat) != false &&
-        (SightOrigin is not { } origin || !IsSightBlocked(origin, target.Position));
+    public bool Allowed(IBattleChara target)
+    {
+        if (Context.IsCombatTargetSuppressed(target.GameObjectId) || !Context.IsNewCombatTargetAllowed(target)) return false;
+        return SightOrigin is not { } origin || !IsSightBlocked(origin, target.Position);
+    }
 
     internal static bool IsSightBlocked(Vector3 position, Vector3 target) =>
         CombatPositionNavigation.SampleSight(position, target).Blocked;
@@ -59,19 +62,8 @@ internal sealed class DefaultTargetProvider : ICombatTargetProvider
             return true;
         }
         IBattleChara? target;
-        if (q.InCombat && q.BossFloor)
+        if (q.InCombat)
             target = PickBossTarget(q.Context, q.Allowed);
-        else if (q.InCombat)
-        {
-            var excluded = CombatTargetingHelpers.PickExcludedAggroTarget(q.Context, q.Allowed);
-            if (excluded != null)
-            {
-                choice = new(excluded, "excluded-aggro");
-                return true;
-            }
-            target = CombatTargetingHelpers.PickHostileHighestHP(q.Range, true, true, q.Allowed);
-            target ??= CombatTargetingHelpers.PickNearestAggroedHostile(q.Allowed);
-        }
         else
             target = q.PassageOpen ? null : CombatTargetingHelpers.PickNearestHostile(q.Range, out _, q.Allowed);
         choice = new(target, "default");

@@ -2,10 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Threading;
-using DeepDungeon.MechanicGeometry;
-using DeepDungeon.MechanicPlanning;
+using PreEcho.Geometry;
+using PreEcho.Planning;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 public sealed partial class EncounterHintPlanner
 {
@@ -313,8 +313,7 @@ public sealed partial class EncounterHintPlanner
         var hasStacks = stacks is { Length: > 0 };
         _preferKnockbackSlack = knockbacks.Length - firstKnockback >= 2 && regionGoal == null && !hasStacks;
         _prioritizeGoalTravel = hasPositionGoal && !displaced && q.Region == null &&
-            (!hasStacks || stacks!.Length == 1 && stacks[0].HasFixedCenter) &&
-            q.Snapshot.Hints is not { Goals.Length: > 0 };
+            (!hasStacks || stacks!.Length == 1 && stacks[0].HasFixedCenter);
         _goalTimeScale = hasStacks ? 1 / q.Speed : 1;
         _goalTimeFloor = float.IsFinite(minimumGoal) ? minimumGoal : 0;
         _intervalCount = _states.Count;
@@ -754,7 +753,7 @@ public sealed partial class EncounterHintPlanner
 
     private static bool HasPositionGoal(EncounterRouteRequest q) =>
         q.Snapshot.PositionGoal != null || q.Region != null || q.Goal != q.Position ||
-        q.Snapshot.Hints is { StackGoals.Length: > 0 } or { Goals.Length: > 0 };
+        q.Snapshot.Hints is { StackGoals.Length: > 0 };
 
     private int NextTimedTarget(SafeState state)
     {
@@ -789,7 +788,7 @@ public sealed partial class EncounterHintPlanner
         var afterLock = double.PositiveInfinity;
         if (q.Snapshot.Knockbacks is [{ Timing.InputLockDuration: > 0 } single] &&
             q.Snapshot.PositionGoal == null && q.Region == null && q.TimingBoundary == null &&
-            q.Snapshot.Hints is not { Goals.Length: > 0 } and not { StackGoals.Length: > 0 })
+            q.Snapshot.Hints is not { StackGoals.Length: > 0 })
             afterLock = (single.Source.Activation - q.Now).TotalSeconds + single.Timing.ControlDuration(single.Timing.Duration);
         for (var i = 0; i < _timedTargets.Count; ++i)
         {

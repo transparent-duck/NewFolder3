@@ -2,7 +2,7 @@ using System.Buffers;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 
-namespace DeepDungeon.MechanicGeometry;
+namespace PreEcho.Geometry;
 
 [SkipLocalsInit]
 internal sealed class EarCut

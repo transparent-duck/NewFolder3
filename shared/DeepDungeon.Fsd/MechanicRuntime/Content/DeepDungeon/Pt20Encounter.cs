@@ -1,6 +1,6 @@
-using DeepDungeon.MechanicGeometry;
+using PreEcho.Geometry;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 internal sealed class Pt20Encounter() : EncounterModule(new(-300, -300),
     new ArenaBoundsCustom([new Polygon(new(-300, -300), 14.709f, 72)]))
@@ -25,7 +25,7 @@ internal sealed class Pt20Encounter() : EncounterModule(new(-300, -300),
             _bursts.RemoveAll(h => h.Shape is SDCircle old && (old.Center - origin).LengthSq() <= EncounterGeometry.SegmentSpacing * EncounterGeometry.SegmentSpacing);
             cast.BindImpact(shape);
         }
-        if (cast.Action == 43455) cast.BindKnockback(context.Player!, 10, DisplacementKind.AwayFromOrigin, originFollowsCaster: true);
+        if (cast.Action == 43455) cast.BindKnockback(context.LocalPlayer, 10, DisplacementKind.AwayFromOrigin, originFollowsCaster: true);
         if (cast.Action is 43461 or 43464) cast.BindImpact(new SDCircle(cast.Location, 6));
         if (cast.Action != 43461) return;
         _baitAt = default;
@@ -36,11 +36,11 @@ internal sealed class Pt20Encounter() : EncounterModule(new(-300, -300),
         _smallPockets = SmallSafeRegions.Build(Bounds, Center, _stars.Select(h => h.Shape).ToArray());
     }
 
-    protected override void Observe(EncounterContext context, MechanicFeedEvent signal, DateTime time)
+    protected override void Observe(EncounterContext context, EncounterEvent signal, DateTime time)
     {
         switch (signal)
         {
-            case MechanicEventIcon { IconId: 23 } mark when mark.SourceId == context.Frame.LocalPlayerId:
+            case ActorCue { Category: EncounterControlCategory.TargetIcon, Code: 23 } mark when mark.SourceId == context.Frame.LocalPlayerId:
                 _baitAt = time.AddSeconds(5.2);
                 break;
             case EncounterStatusChanged { Present: true, Status.Id: 2056 } gain:
@@ -58,7 +58,7 @@ internal sealed class Pt20Encounter() : EncounterModule(new(-300, -300),
                 var origin = _root ?? EncounterChaseSequence.Position(actor).Quantized();
                 _growing = RootDirections.Select(d => (ShapeDistance)new SDCross(origin, d, 3 + 3 * gain.Status.Extra, 3)).ToArray();
                 break;
-            case MechanicEventActionEffect { ActionType: 1, ActionId: 43462 } when ++_pulses == 30:
+            case ActionResolution { ActionType: 1, ActionId: 43462 } when ++_pulses == 30:
                 _stars.Clear();
                 _growing = [];
                 _smallPockets = null;

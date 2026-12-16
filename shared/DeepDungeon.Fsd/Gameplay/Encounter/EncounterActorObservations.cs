@@ -1,68 +1,62 @@
+using System;
 using System.Collections.Generic;
-using MasterPlayer.MechanicRuntime;
+using PreEcho;
 
 namespace Gameplay.Dalamud.Encounter;
 
-// The object table and status slots are sampled together on the framework thread.
-// Publish changes at sample time, following packet observations already received.
-internal sealed class EncounterActorObservations
+// Compare only consecutive samples in the same world. Packet order takes
+// precedence over table changes discovered at the end of this framework tick.
+internal static class EncounterActorObservations
 {
-    private Dictionary<ulong, MechanicActorSnapshot> _previous = [];
-    private Dictionary<ulong, MechanicActorSnapshot> _current = [];
-    private (ushort, ulong) _world;
-
-    internal void Reset()
+    internal static EncounterEvent[] Append(EncounterActors? previous, EncounterActors current,
+        EncounterEvent[] packets, DateTime now)
     {
-        _previous.Clear();
-        _current.Clear();
-        _world = default;
-    }
-
-    internal MechanicFeedEvent[] Append(EncounterWorldFrame frame, MechanicFeedEvent[] packets)
-    {
-        var world = (frame.Territory, frame.LocalPlayerId);
-        if (_world != world) _previous.Clear();
-        _world = world;
-        List<MechanicFeedEvent>? changes = null;
-        foreach (var actor in frame.Actors)
+        List<EncounterEvent>? changes = null;
+        foreach (ref readonly var actor in current.Rows)
         {
-            _current[actor.EntityId] = actor;
-            _previous.TryGetValue(actor.EntityId, out var old);
+            var id = actor.EntityId;
+            var old = previous?.Find(id);
             if (old?.OID != actor.OID)
             {
-                if (old != null) Add(new EncounterActorRemoved(old.EntityId));
+                if (old.HasValue) Add(new EncounterActorRemoved(id));
                 Add(new EncounterActorSpawned(actor));
                 old = null;
             }
-            var before = old?.Statuses ?? [];
-            var after = actor.Statuses;
-            // Both arrays retain native slot order and can have gaps.
-            int i = 0, j = 0;
-            while (i < before.Length || j < after.Length)
+
+            // Native slots are sparse and ordered. A new source replaces the
+            // old effect, whereas changing stacks only refreshes the effect.
+            var before = old.GetValueOrDefault().Statuses.Span;
+            var after = actor.Statuses.Span;
+            while (!before.IsEmpty || !after.IsEmpty)
             {
-                var a = i < before.Length ? before[i] : null;
-                var b = j < after.Length ? after[j] : null;
-                if (a != null && (b == null || a.Slot < b.Slot)) { Add(new EncounterStatusChanged(actor.EntityId, a, false)); ++i; }
-                else if (b != null && (a == null || b.Slot < a.Slot)) { Add(new EncounterStatusChanged(actor.EntityId, b, true)); ++j; }
-                else
+                if (after.IsEmpty || !before.IsEmpty && before[0].Slot < after[0].Slot)
                 {
-                    bool replaced = a!.Id != b!.Id || a.SourceId != b.SourceId;
-                    if (replaced) Add(new EncounterStatusChanged(actor.EntityId, a, false));
-                    if (replaced || a.Extra != b.Extra) Add(new EncounterStatusChanged(actor.EntityId, b, true));
-                    ++i; ++j;
+                    Add(new EncounterStatusChanged(id, before[0], false));
+                    before = before[1..];
+                    continue;
                 }
+                var next = after[0];
+                after = after[1..];
+                if (!before.IsEmpty && before[0].Slot == next.Slot)
+                {
+                    var prior = before[0];
+                    before = before[1..];
+                    if (prior.Id != next.Id || prior.SourceId != next.SourceId)
+                        Add(new EncounterStatusChanged(id, prior, false));
+                    else if (prior.Extra == next.Extra) continue;
+                }
+                Add(new EncounterStatusChanged(id, next, true));
             }
         }
-        foreach (var id in _previous.Keys)
-            if (!_current.ContainsKey(id)) Add(new EncounterActorRemoved(id));
-        (_current, _previous) = (_previous, _current);
-        _current.Clear();
+        if (previous != null)
+            foreach (var id in previous.Ids)
+                if (!current.Contains(id)) Add(new EncounterActorRemoved(id));
         return changes?.ToArray() ?? packets;
 
-        void Add(MechanicFeedEvent signal)
+        void Add(EncounterEvent signal)
         {
             changes ??= [.. packets];
-            changes.Add(signal with { ObservedAt = frame.Now });
+            changes.Add(signal with { ObservedAt = now });
         }
     }
 }

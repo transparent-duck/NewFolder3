@@ -5,7 +5,7 @@ using global::Dalamud.Plugin.Services;
 
 namespace Gameplay.Dalamud.World
 {
-	public static class WorldDrawHelper
+	public static partial class WorldDrawHelper
 	{
 		/// <summary>
 		/// Draw a world-space line with near-plane clipping.
@@ -20,16 +20,7 @@ namespace Gameplay.Dalamud.World
 		/// Draw a world-space circle (polygon outline on the XZ plane).
 		/// </summary>
 		public static void DrawWorldCircle(Vector3 center, float radius, uint color, int segments = 8, float thickness = 2f)
-		{
-			var prev = center + new Vector3(0, 0, radius);
-			for (int i = 1; i <= segments; i++)
-			{
-				float angle = i * 2f * MathF.PI / segments;
-				var curr = center + radius * new Vector3(MathF.Sin(angle), 0, MathF.Cos(angle));
-				DrawWorldLine(curr, prev, color, thickness);
-				prev = curr;
-			}
-		}
+			=> DrawWorldEllipse(center, Vector3.UnitZ * radius, Vector3.UnitX * radius, color, segments, thickness);
 
 		/// <summary>
 		/// Draw text at a world position (font size 32, matching DebugDrawer convention).

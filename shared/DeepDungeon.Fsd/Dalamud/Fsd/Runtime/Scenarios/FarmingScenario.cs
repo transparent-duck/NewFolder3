@@ -19,13 +19,20 @@ internal sealed class FarmingScenario(FarmingSession session) : IScenario
     private bool _creatingSave, _entered, _restDone, _complete, _recoverFailure, _aborted;
     private int _entryFloor;
     private FarmingSessionDecision? _exitDecision;
-    internal bool CanRequestPause => _entered && !_complete &&
-        session.Plan is { Mode: FarmingMode.DeepProgression, HoldAfterClear: false, StopAfterFloor: null } &&
-        _context is { Duty.IsInDuty: true, DutyFailureObserved: false, AttemptAborted: false };
+    internal bool CanStopAfterSet => _entered && !_complete && _exitDecision == null && session.Plan.Mode == FarmingMode.DeepProgression &&
+        session.Plan.SaveUse != SaveUse.Attached && _context is { DutyFailureObserved: false, AttemptAborted: false };
+    internal bool StopAfterSet { get; set; } = session.Plan.SaveUse == SaveUse.Attached;
+    internal int SetEnd => _entryFloor + 9;
 
-    public string Name => $"{DungeonShortLabel(session.Plan.DungeonId)} {session.Plan.DisplayName} ({(session.Plan.SaveUse == SaveUse.Prepared ? session.Source.Description : $"{session.NextFloor} 層")})";
+    public string Name => $"{DungeonShortLabel(session.Plan.DungeonId)} {session.Plan.DisplayName} ({SourceLabel})";
+    private string SourceLabel => session.Plan.SaveUse switch
+    {
+        SaveUse.Prepared => session.Source.Description,
+        SaveUse.Existing when !_entered => $"存檔 {session.SourceSlot + 1}",
+        _ => $"{(_entered ? _entryFloor : session.NextFloor)} 層"
+    };
     public bool IsComplete => _complete;
-    public bool ShouldLoop => _recoverFailure || !_aborted;
+    public bool ShouldLoop => !StopAfterSet && (_recoverFailure || !_aborted);
     public bool CountsAsCycle { get; private set; }
     public bool RecoversDutyFailure => _recoverFailure;
     public bool RequiresDutyCompletionEvent => !session.Plan.ReusesSave && !_recoverFailure && !_aborted;
@@ -57,26 +64,9 @@ internal sealed class FarmingScenario(FarmingSession session) : IScenario
         var ctx = _context;
         if (ctx == null || _complete) return;
         if (ctx.StatusIsError) { _complete = true; return; }
-        if (ctx.TerminalReviewRequested)
-        {
-            _aborted = true;
-            _complete = true;
-            return;
-        }
         if (!_entered && !TryEnterDuty(ctx)) return;
         if (ctx.Duty.StateReadFailed || ctx.Duty.IsTransitioning || DutyState.IsClientTransitioning) return;
         ObserveDutyCompletion(ctx);
-        if (session.Plan.HoldAfterClear && ctx.DutyCompletionObserved &&
-            !ctx.DutyFailureObserved && !ctx.TerminalRewardsRequired)
-        {
-            ctx.EntryReadyForDuty = false;
-            ctx.Navigator.CancelAll();
-            ctx.StatusLine = "王戰已通關；保留副本現場，未退本、未清理存檔。";
-            _aborted = true;
-            _complete = true;
-            Service.Log.Info("[Farming] HoldAfterClear: retaining duty and owned save for exit validation");
-            return;
-        }
         if (ctx.Duty.IsInDuty)
         {
             if (ctx.AttemptAborted)
@@ -125,28 +115,16 @@ internal sealed class FarmingScenario(FarmingSession session) : IScenario
         _aborted |= ctx.AttemptAborted;
         var result = new FarmingAttemptResult(
             _entryFloor, ctx.DutyCompletionObserved, ctx.DutyFailureObserved, ctx.HarvestComplete, _aborted);
-        if (FarmingSessionPolicy.ReachedStopBoundary(session.Plan, result))
+        if (StopAfterSet)
         {
-            _aborted = true; // Stop the host before it can construct the next entry attempt.
+            _aborted = true;
             _complete = true;
-            ctx.StatusLine = $"已通過 {session.Plan.StopAfterFloor} 層；停止並保留存檔，等待驗收。";
-            Service.Log.Info($"[Farming] Progression stop boundary reached: cleared={_entryFloor + 9}, next={_entryFloor + 10}, ownedSlot={session.OwnedSlot}");
+            ctx.StatusIsError = !result.DutyCompleted || result.Aborted || result.DutyFailed;
+            ctx.StatusLine = ctx.StatusIsError ? "本組未正常通關，已停止，不清理存檔。"
+                : $"已完成第 {SetEnd} 層並出本，已停止，不清理存檔。";
             return;
         }
         var decision = _exitDecision ??= FarmingSessionPolicy.Decide(session.Plan, result);
-        if (session.PersistPause is { } persistPause)
-        {
-            if (!result.DutyCompleted || result.DutyFailed || result.Aborted || decision.Error.Length > 0)
-            {
-                FinishPause(ctx, "本組未正常通關，沒有可續跑的存檔。", error: true);
-                return;
-            }
-            if (!decision.CountCycle)
-            {
-                VerifyPauseSave(ctx, decision.NextFloor, persistPause);
-                return;
-            }
-        }
         if (session.Plan.ReusesSave && (!result.DutyFailed || decision.RecoverFailure))
         {
             _verification ??= new(_dungeon, session.Source.ExpectedFloor ?? 0, prepared: session.Source, verifyOnly: true);
@@ -163,7 +141,7 @@ internal sealed class FarmingScenario(FarmingSession session) : IScenario
         }
         if (decision.DeleteOwnedSave)
         {
-            if (session.OwnedSlot < 0)
+            if (session.Plan.SaveUse != SaveUse.Create || session.SourceSlot < 0)
             {
                 ctx.StatusLine = "無法識別本任務建立的存檔；停止清理。";
                 ctx.StatusIsError = true;
@@ -173,7 +151,7 @@ internal sealed class FarmingScenario(FarmingSession session) : IScenario
             if (_delete == null)
             {
                 _delete = new GenericDeleteSaveFlow(_dungeon,
-                    session.OwnedSlot, slots => ValidateOwnedSave(slots));
+                    session.SourceSlot, slots => ValidateOwnedSave(slots));
                 _delete.Prepare(ctx);
             }
             if (!_delete.Update(framework)) return;
@@ -183,11 +161,6 @@ internal sealed class FarmingScenario(FarmingSession session) : IScenario
         CountsAsCycle = decision.CountCycle;
         _recoverFailure = decision.RecoverFailure;
         session.CompleteAttempt(decision, ctx.HoardDiscoveries);
-        if (session.PersistPause != null)
-        {
-            FinishPause(ctx, "已完成最終層與收尾，任務已停止。");
-            return;
-        }
         if (decision.Error.Length > 0)
         {
             ctx.StatusLine = ctx.AttemptAbortReason + decision.Error + " FSD 已停止。";
@@ -202,49 +175,8 @@ internal sealed class FarmingScenario(FarmingSession session) : IScenario
         _complete = true;
     }
 
-    private void VerifyPauseSave(RunContext ctx, int nextFloor, Func<SaveSlotSnapshot, string?> persist)
-    {
-        if (session.OwnedSlot < 0)
-        {
-            FinishPause(ctx, "無法辨認本任務的存檔槽位。", error: true);
-            return;
-        }
-        if (_verification == null)
-        {
-            session.Source.ConfigureForEntry(false, nextFloor, session.OwnedSlot, session.Plan.MaxFloor);
-            _verification = new(_dungeon, nextFloor, prepared: session.Source, verifyOnly: true);
-            _verification.Prepare(ctx);
-        }
-        var result = _verification.Update();
-        if (result.Outcome == EntryOutcome.Pending) return;
-        if (result.Outcome != EntryOutcome.SourceVerified || session.Source.Pinned is not { } slot)
-        {
-            FinishPause(ctx, result.Reason, error: true);
-            return;
-        }
-        var error = persist(slot);
-        FinishPause(ctx, error ?? $"已暫停。繼續時從第 {nextFloor} 層開始。", error != null);
-    }
-
-    private void FinishPause(RunContext ctx, string status, bool error = false)
-    {
-        _aborted = true;
-        _complete = true;
-        ctx.StatusLine = status;
-        ctx.StatusIsError = error;
-        ctx.RecordDiagnostic?.Invoke(error ? "farming-pause-failed" : "farming-pause-complete",
-            new { floor = _entryFloor, slot = session.OwnedSlot, status });
-    }
-
     private bool TryEnterDuty(RunContext ctx)
     {
-        if (session.ResumeCharacter is { } character && Service.PlayerState.ContentId != character)
-        {
-            ctx.StatusLine = "繼續期間角色已變更，請使用暫停時的角色重試。";
-            ctx.StatusIsError = true;
-            return false;
-        }
-
         // An entry controller owns its selected source and UI confirmation.
         // Do not bypass it by attaching when its own entry arrives in-game.
         if (_entry == null)
@@ -252,13 +184,19 @@ internal sealed class FarmingScenario(FarmingSession session) : IScenario
             var facts = new FarmingEntryFacts(
                 !ctx.Duty.StateReadFailed && !ctx.Duty.IsTransitioning && !DutyState.IsClientTransitioning,
                 ctx.Duty.IsInDuty, ctx.Duty.DungeonId, ctx.Duty.Floor);
-            var decision = FarmingEntryPolicy.Decide(facts, _dungeon.DutyDungeonId, session.NextFloor, session.OwnedSlot);
+            if (facts.Ready && facts.InDuty != (session.Plan.SaveUse == SaveUse.Attached))
+            {
+                ctx.StatusLine = "副本狀態已變更，停止以免接管或建立錯誤的存檔。";
+                ctx.StatusIsError = true;
+                return false;
+            }
+            var decision = FarmingEntryPolicy.Decide(facts, _dungeon.DutyDungeonId, session.NextFloor);
             ctx.StatusLine = decision.Reason;
             if (decision.Action == FarmingEntryAction.Wait) return false;
             ctx.RecordDiagnostic?.Invoke("farming-entry-observed", new
             {
                 action = decision.Action.ToString(), facts, expectedDungeon = _dungeon.DutyDungeonId,
-                entryFloor = session.NextFloor, ownedSlot = session.OwnedSlot
+                entryFloor = session.NextFloor, sourceSlot = session.SourceSlot
             });
             if (decision.Action == FarmingEntryAction.Conflict)
             {
@@ -267,19 +205,12 @@ internal sealed class FarmingScenario(FarmingSession session) : IScenario
             }
             if (decision.Action == FarmingEntryAction.Attach)
             {
-                if (session.ConfirmResume != null)
-                {
-                    ctx.StatusLine = "繼續前須在副本外驗證原存檔。";
-                    ctx.StatusIsError = true;
-                    return false;
-                }
                 BeginDuty(ctx, session.NextFloor);
-                ctx.PreparedSaveDescription = $"原副本接續，存檔 {session.OwnedSlot + 1}，起點 {_entryFloor} 層";
-                ctx.StatusLine = $"原副本接續：第 {ctx.Duty.Floor} 層。";
-                Service.Log.Info($"[Farming] Resumed existing duty: floor={ctx.Duty.Floor}, entryFloor={_entryFloor}, ownedSlot={session.OwnedSlot}, holdOnFailure={session.Plan.HoldOnFailure}");
+                ctx.StatusLine = $"本內接管第 {ctx.Duty.Floor} 層，出本後停止。";
+                Service.Log.Info($"[Farming] Attached at floor {ctx.Duty.Floor}, no save operations.");
                 return true;
             }
-            if (session.Plan.SaveUse == SaveUse.Prepared || session.OwnedSlot >= 0)
+            if (session.Plan.SaveUse != SaveUse.Create || session.SourceSlot >= 0)
             {
                 var source = session.PrepareSource();
                 _entry = new(_dungeon, source.ExpectedFloor ?? 0, prepared: source);
@@ -292,8 +223,6 @@ internal sealed class FarmingScenario(FarmingSession session) : IScenario
             _entry.Prepare(ctx);
         }
         var entry = _entry.Update();
-        if (entry.Outcome == EntryOutcome.SourceConflict)
-            session.RejectResumeSource?.Invoke(entry.Reason);
         if (entry.Outcome != EntryOutcome.Entered) return false;
         if (ctx.Duty.DungeonId != _dungeon.DutyDungeonId || ctx.Duty.Floor != entry.Floor)
         {
@@ -306,16 +235,6 @@ internal sealed class FarmingScenario(FarmingSession session) : IScenario
             ctx.StatusLine = "入場來源未由本任務建立；停止自動化，請手動退本。";
             ctx.StatusIsError = true;
             return false;
-        }
-        if (session.ConfirmResume is { } confirmResume)
-        {
-            if (confirmResume() is { } error)
-            {
-                ctx.StatusLine = error;
-                ctx.StatusIsError = true;
-                return false;
-            }
-            session.MarkResumed();
         }
         BeginDuty(ctx, entry.Floor);
         return true;
@@ -345,7 +264,7 @@ internal sealed class FarmingScenario(FarmingSession session) : IScenario
         ctx.MarkDutyCompleted();
         ctx.RecordDiagnostic?.Invoke("observed-completed-duty", new
         {
-            floor = ctx.Duty.Floor, passageOpen = ctx.Duty.PassageOpen, ownedSlot = session.OwnedSlot
+            floor = ctx.Duty.Floor, passageOpen = ctx.Duty.PassageOpen, sourceSlot = session.SourceSlot
         });
     }
 
@@ -358,7 +277,7 @@ internal sealed class FarmingScenario(FarmingSession session) : IScenario
         _ => "PT"
     };
     private string? ValidateOwnedSave(IReadOnlyList<SaveSlotSnapshot> slots) =>
-        OwnedSavePolicy.ValidateForDeletion(slots, session.OwnedSlot, _entryFloor, session.Source.Pinned);
+        OwnedSavePolicy.ValidateForDeletion(slots, session.SourceSlot, _entryFloor, session.Source.Pinned);
     private void RequestLeave() => _context?.RunOptions.Update(o => o.LeaveMode = LeaveMode.Immediate);
     public void Dispose()
     {

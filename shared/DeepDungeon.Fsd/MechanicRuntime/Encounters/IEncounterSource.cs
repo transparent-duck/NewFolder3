@@ -1,4 +1,4 @@
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 /// <summary>A coherent framework-thread view. Reading never pumps native input
 /// or advances the world; the source owner updates before its consumers.</summary>

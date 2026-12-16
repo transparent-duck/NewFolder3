@@ -17,161 +17,8 @@ namespace DeepDungeon.Fsd.Dalamud
 {
 	internal partial class FsdEngine
 	{
-		private const string PilgrimsTraverseFsdConfirmation = "start-pt-fsd";
 		private const string PilgrimsTraverseDeleteSaveConfirmation = "delete-pt-save-slot";
 		private const string DeepDungeonLeaveDutyConfirmation = "leave-deep-dungeon";
-		private const uint PilgrimsTraverseNpcDataId = 1054942;
-		private const float PilgrimsTraverseEntryAutoMoveMaxDistance = 30f;
-
-		public object StartPilgrimsTraverseFsd(int startFloor, int targetLoops, bool infinite, string? confirmation, string? leaveModeOverride = null)
-		{
-			if (!string.Equals(confirmation, PilgrimsTraverseFsdConfirmation, StringComparison.Ordinal))
-			{
-				return new
-				{
-					ok = false,
-					error = $"Starting real Deep Dungeon FSD requires confirm={PilgrimsTraverseFsdConfirmation}.",
-					snapshot = GetMobPilotSnapshot()
-				};
-			}
-
-			if (startFloor is not 21 and not 31)
-			{
-				return new
-				{
-					ok = false,
-					error = "Only Pilgrim's Traverse 21 or 31 starts are supported."
-				};
-			}
-
-			if (!TryAuthorizeOutsideDutyOperation(OutsideDutyOperation.StartOrEnter, out var operationError))
-			{
-				return new
-				{
-					ok = false,
-					error = operationError,
-					snapshot = GetMobPilotSnapshot()
-				};
-			}
-
-			if (_currentInDeepDungeon)
-			{
-				return new
-				{
-					ok = false,
-					error = "Player is already in a Deep Dungeon territory.",
-					snapshot = GetMobPilotSnapshot()
-				};
-			}
-
-			var player = Service.LocalPlayer;
-			var npc = FindObjectByBaseId(PilgrimsTraverseNpcDataId);
-			if (player == null)
-			{
-				return new
-				{
-					ok = false,
-					error = "Local player is unavailable.",
-					snapshot = GetMobPilotSnapshot()
-				};
-			}
-
-			if (player.IsDead)
-			{
-				return new
-				{
-					ok = false,
-					error = "Local player is dead.",
-					snapshot = GetMobPilotSnapshot()
-				};
-			}
-
-			if (Service.Condition[ConditionFlag.InCombat])
-			{
-				return new
-				{
-					ok = false,
-					error = "Local player is in combat.",
-					snapshot = GetMobPilotSnapshot()
-				};
-			}
-
-			if (Gameplay.Dalamud.World.VNav.Path.IsRunning() || Gameplay.Dalamud.World.VNav.Path.NumWaypoints() > 0)
-			{
-				return new
-				{
-					ok = false,
-					error = "VNav pathing is still active.",
-					snapshot = GetMobPilotSnapshot()
-				};
-			}
-
-			if (npc == null)
-			{
-				return new
-				{
-					ok = false,
-					error = "Pilgrim's Traverse entry NPC is not loaded.",
-					snapshot = GetMobPilotSnapshot()
-				};
-			}
-
-			var npcDistance = Vector3.Distance(player.Position, npc.Position);
-			if (npcDistance > PilgrimsTraverseEntryAutoMoveMaxDistance)
-			{
-				return new
-				{
-					ok = false,
-					error = $"Pilgrim's Traverse entry NPC is too far for automatic entry movement ({npcDistance:F1}m).",
-					snapshot = GetMobPilotSnapshot()
-				};
-			}
-
-			int requestedLoops = Math.Max(1, targetLoops);
-            var request = new FsdFarmingRequest(FarmingMode.Hoard, SaveUse.Create, startFloor, requestedLoops, infinite,
-                new FarmingTargets(_configuration.NecromancerAutoBandedFarmEnabled, _configuration.NecromancerAutoOpenGoldChest,
-                    _configuration.NecromancerAutoOpenSilverChest, _configuration.NecromancerAutoOpenBronzeChest));
-            if (!TryStartFarming(request, out var startError))
-			{
-				return new
-				{
-					ok = false,
-					error = startError,
-					snapshot = GetMobPilotSnapshot()
-				};
-			}
-
-			_bridgeDeleteSaveStatus = string.Empty;
-			_bridgeDeleteSaveStatusIsError = false;
-			_fsfScenarioIndex = startFloor == 21 ? 0 : 1;
-			_configuration.NecromancerFsdScenarioIndex = _fsfScenarioIndex;
-            _configuration.Farming.Mode = FarmingMode.Hoard;
-			_configuration.Save();
-			var startedHost = _ddHost!;
-			if (!ApplyLeaveModeOverride(startedHost, leaveModeOverride, out var leaveModeError, out var appliedLeaveMode))
-			{
-				startedHost.StopFsd();
-				return new
-				{
-					ok = false,
-					error = leaveModeError,
-					snapshot = GetMobPilotSnapshot()
-				};
-			}
-			return new
-			{
-				ok = true,
-				hostIdentity = _hostIdentity,
-				hostVersion = _hostVersion,
-				fsdEngineVersion = FsdEngineIdentity.InformationalVersion,
-				startFloor,
-				targetLoops = requestedLoops,
-				infinite,
-				leaveMode = appliedLeaveMode,
-				snapshot = GetMobPilotSnapshot()
-			};
-		}
-
 		public FsdControlResult StopDeepDungeonFsd()
 		{
 
@@ -187,119 +34,6 @@ namespace DeepDungeon.Fsd.Dalamud
 			}
 
 			return new FsdControlResult(true, Snapshot: GetMobPilotSnapshot());
-		}
-
-		public object GetPilgrimsTraverseFsdPreflight(int startFloor)
-		{
-			var blockers = new List<string>();
-			var warnings = new List<string>();
-			var player = Service.LocalPlayer;
-			var npc = FindObjectByBaseId(PilgrimsTraverseNpcDataId);
-			var saveDataOpen = DeepDungeonUi.IsAddonOpen("DeepDungeonSaveData");
-			var menuOpen = DeepDungeonUi.IsAddonOpen("DeepDungeonMenu");
-			var selectYesnoOpen = DeepDungeonUi.IsAddonOpen("SelectYesno");
-			var selectStringOpen = DeepDungeonUi.IsAddonOpen("SelectString");
-			var talkOpen = DeepDungeonUi.IsAddonOpen("Talk") || DeepDungeonUi.IsAddonOpen("EventTalk");
-			var contentsFinderConfirmOpen = DeepDungeonUi.IsAddonOpen("ContentsFinderConfirm");
-			var saveSlots = BuildBridgeSaveSlotSnapshot(out _, out _);
-			var vnavRunning = Gameplay.Dalamud.World.VNav.Path.IsRunning();
-			var vnavWaypoints = Gameplay.Dalamud.World.VNav.Path.NumWaypoints();
-			var inCombat = Service.Condition[ConditionFlag.InCombat];
-			var dutyStateAvailable = _dutyState != null;
-			float? npcDistance = null;
-
-			if (startFloor is not 21 and not 31)
-				blockers.Add("Only Pilgrim's Traverse 21 or 31 starts are supported.");
-
-			if (!dutyStateAvailable)
-				warnings.Add("Deep Dungeon duty state is not initialized yet; start-pt will initialize it before starting.");
-
-			if (_currentInDeepDungeon)
-				blockers.Add("Player is already in a Deep Dungeon territory.");
-
-			var operationDecision = GetOutsideDutyOperationDecision(OutsideDutyOperation.StartOrEnter);
-			if (!operationDecision.Allowed)
-				blockers.Add(BuildOutsideDutyOperationConflictError(OutsideDutyOperation.StartOrEnter, operationDecision.Conflict));
-
-			if (player == null)
-			{
-				blockers.Add("Local player is unavailable.");
-			}
-			else
-			{
-				if (player.IsDead)
-					blockers.Add("Local player is dead.");
-				if (inCombat)
-					blockers.Add("Local player is in combat.");
-			}
-
-			if (vnavRunning || vnavWaypoints > 0)
-				blockers.Add("VNav pathing is still active.");
-
-			if (npc == null)
-			{
-				blockers.Add("Pilgrim's Traverse entry NPC is not loaded.");
-			}
-			else if (player != null)
-			{
-				npcDistance = Vector3.Distance(player.Position, npc.Position);
-				if (npcDistance.Value > PilgrimsTraverseEntryAutoMoveMaxDistance)
-					blockers.Add($"Pilgrim's Traverse entry NPC is too far for automatic entry movement ({npcDistance.Value:F1}m).");
-				else if (npcDistance.Value > NpcInteractionGuard.MaxInteractDistance)
-					warnings.Add($"Pilgrim's Traverse entry NPC is outside direct interaction range ({npcDistance.Value:F1}m); entry flow will move to it.");
-			}
-
-			if (player != null && npc == null && !_currentInDeepDungeon)
-				warnings.Add("If the player is not at the Pilgrim's Traverse entry area, transport near Vanthau before starting FSD.");
-
-			var snapshot = GetMobPilotSnapshot();
-			return new
-			{
-				ok = true,
-				ready = blockers.Count == 0,
-				startFloor,
-				blockers = blockers.ToArray(),
-				warnings = warnings.ToArray(),
-				player = player == null
-					? null
-					: new
-					{
-						name = player.Name.ToString(),
-						player.IsDead,
-						inCombat,
-						position = SnapshotVector(player.Position)
-					},
-				ptNpc = new
-				{
-					baseId = PilgrimsTraverseNpcDataId,
-					found = npc != null,
-					distance = npcDistance,
-					maxInteractDistance = NpcInteractionGuard.MaxInteractDistance,
-					autoMoveMaxDistance = PilgrimsTraverseEntryAutoMoveMaxDistance,
-					position = SnapshotVector(npc?.Position)
-				},
-				ui = new
-				{
-					deepDungeonSaveData = saveDataOpen,
-					deepDungeonMenu = menuOpen,
-					selectYesno = selectYesnoOpen,
-					selectString = selectStringOpen,
-					talk = talkOpen,
-					contentsFinderConfirm = contentsFinderConfirmOpen
-				},
-				saveSlots,
-				vnav = new
-				{
-					running = vnavRunning,
-					waypoints = vnavWaypoints
-				},
-				dutyState = new
-				{
-					available = dutyStateAvailable,
-					willInitializeOnStart = !dutyStateAvailable
-				},
-				snapshot
-			};
 		}
 
 		public object CloseDeepDungeonEntryWindowsForBridge()
@@ -505,7 +239,29 @@ namespace DeepDungeon.Fsd.Dalamud
 			};
 		}
 
-		public unsafe object GetMobPilotSnapshot()
+        internal object ControlStatus()
+        {
+            var active = _ddHost?.FsdActive == true;
+            var scenario = active ? _ddHost?.ActiveFarming : null;
+            var session = scenario?.Session;
+            return new
+            {
+                ok = true, active, inDuty = _dutyState?.IsInDuty == true,
+                selectedDungeon = _configuration.Farming.DungeonId,
+                selectedMode = _configuration.Farming.EffectiveMode().ToString(),
+                dungeon = _dutyState?.DungeonId, floor = _dutyState?.Floor,
+                mode = session?.Plan.Mode.ToString(), source = session?.Plan.SaveUse.ToString(),
+                slot = session?.SourceSlot is >= 0 and var index ? index + 1 : (int?)null,
+                allowDelete = session?.Plan.SaveUse == SaveUse.Create && scenario?.StopAfterSet == false,
+                stopAfterSet = scenario?.StopAfterSet == true,
+                stopAfterFloor = scenario is { StopAfterSet: true, SetEnd: >= 10 } ? scenario.SetEnd : (int?)null,
+                status = active ? _ddHost?.CurrentStatus : _ddHost?.LastStatus,
+                error = active ? _ddHost?.CurrentStatusIsError : _ddHost?.LastStatusIsError,
+                target = Service.TargetManager.Target?.GameObjectId, hp = Service.LocalPlayer?.CurrentHp
+            };
+        }
+
+        public unsafe object GetMobPilotSnapshot()
 		{
 			var host = _ddHost;
 			bool hostActive = host?.AssistModeActive ?? false;
@@ -556,8 +312,7 @@ namespace DeepDungeon.Fsd.Dalamud
 				completedLoops = activeHost?.CompletedLoops ?? 0,
                 cycleUnit = activeHost?.CycleUnit ?? string.Empty,
                 farmingFailures = activeHost?.FarmingFailures ?? 0,
-                holdOnFailure = activeHost?.Context?.FarmingPlan?.HoldOnFailure == true,
-                holdAfterClear = activeHost?.Context?.FarmingPlan?.HoldAfterClear == true,
+                control = ControlStatus(),
                 hoardDiscoveries = activeHost?.HoardDiscoveries ?? 0,
                 preparedSave = activeHost?.PreparedSaveDescription ?? string.Empty,
 				targetLoops = activeHost?.TargetLoops ?? 0,
@@ -625,7 +380,6 @@ namespace DeepDungeon.Fsd.Dalamud
 					status = leaveDutyActive ? snapshotStatus : string.Empty,
 					statusIsError = leaveDutyStatusIsError
 				},
-				recorderPath = activeHost?.FloorController.RunRecorderPath ?? string.Empty,
 				lastFsd = new
 				{
 					status = hostActive ? string.Empty : host?.LastStatus ?? string.Empty,
@@ -642,17 +396,6 @@ namespace DeepDungeon.Fsd.Dalamud
 					statusIsError = !leaveDutyActive && _bridgeLeaveDutyStatusIsError
 				}
 			};
-		}
-
-		private static IGameObject? FindObjectByBaseId(uint baseId)
-		{
-			foreach (var obj in Service.GameObjects)
-			{
-				if (obj != null && obj.BaseId == baseId)
-					return obj;
-			}
-
-			return null;
 		}
 
 		private static object? SnapshotVector(Vector3? value)
@@ -711,60 +454,6 @@ namespace DeepDungeon.Fsd.Dalamud
 				emptyCount,
 				hasEmptySlot = emptyCount > 0
 			};
-		}
-
-		private static bool ApplyLeaveModeOverride(RunHost host, string? leaveModeOverride, out string? error, out string appliedLeaveMode)
-		{
-			error = null;
-			var provider = host.RunOptionsProvider;
-			var currentLeaveMode = provider?.Current.LeaveMode ?? LeaveMode.AfterFinishDungeon;
-			appliedLeaveMode = $"default:{currentLeaveMode}";
-			if (string.IsNullOrWhiteSpace(leaveModeOverride) ||
-			    string.Equals(leaveModeOverride, "default", StringComparison.OrdinalIgnoreCase))
-			{
-				return true;
-			}
-
-			LeaveMode requestedMode;
-			if (string.Equals(leaveModeOverride, "finish", StringComparison.OrdinalIgnoreCase) ||
-			    string.Equals(leaveModeOverride, "afterFinishDungeon", StringComparison.OrdinalIgnoreCase))
-			{
-				requestedMode = LeaveMode.AfterFinishDungeon;
-			}
-			else if (string.Equals(leaveModeOverride, "hoard", StringComparison.OrdinalIgnoreCase) ||
-			         string.Equals(leaveModeOverride, "afterHoard", StringComparison.OrdinalIgnoreCase))
-			{
-				requestedMode = LeaveMode.AfterHoard;
-			}
-			else if (string.Equals(leaveModeOverride, "immediate", StringComparison.OrdinalIgnoreCase))
-			{
-				requestedMode = LeaveMode.Immediate;
-			}
-			else if (string.Equals(leaveModeOverride, "boss", StringComparison.OrdinalIgnoreCase) ||
-			         string.Equals(leaveModeOverride, "onBossFloorEntry", StringComparison.OrdinalIgnoreCase))
-			{
-				requestedMode = LeaveMode.OnBossFloorEntry;
-			}
-			else if (string.Equals(leaveModeOverride, "minutes", StringComparison.OrdinalIgnoreCase) ||
-			         string.Equals(leaveModeOverride, "afterNMinutes", StringComparison.OrdinalIgnoreCase))
-			{
-				requestedMode = LeaveMode.AfterNMinutes;
-			}
-			else
-			{
-				error = "Unsupported leaveMode. Use default, finish, hoard, immediate, boss, or minutes.";
-				return false;
-			}
-
-			if (provider == null)
-			{
-				error = "Deep Dungeon run options are unavailable.";
-				return false;
-			}
-
-			provider.Update(options => options.LeaveMode = requestedMode);
-			appliedLeaveMode = requestedMode.ToString();
-			return true;
 		}
 	}
 }

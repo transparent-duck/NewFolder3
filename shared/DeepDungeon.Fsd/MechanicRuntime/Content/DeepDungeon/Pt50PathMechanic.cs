@@ -1,7 +1,7 @@
-using DeepDungeon.MechanicGeometry;
-using DeepDungeon.MechanicPlanning;
+using PreEcho.Geometry;
+using PreEcho.Planning;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 /// <summary>Observed status and predicted contact response are separate inputs.</summary>
 public sealed partial record EncounterResidenceHazard(ShapeDistance UnsafeRegion, DateTime InitialDeadline,

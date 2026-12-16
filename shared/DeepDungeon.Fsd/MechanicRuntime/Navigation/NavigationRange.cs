@@ -1,6 +1,6 @@
 using System.Numerics;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 public enum NavigationDistanceMetric { Horizontal, Spatial }
 

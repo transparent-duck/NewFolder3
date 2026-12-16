@@ -1,6 +1,6 @@
-using DeepDungeon.MechanicGeometry;
+using PreEcho.Geometry;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 // The first impact is fixed at the cast target. Subsequent impacts move towards
 // the marked actor, including along a counterfactual local-player trajectory.
@@ -13,22 +13,22 @@ internal sealed class EncounterChaseSequence(uint icon, uint first, uint rest, u
     {
         if (cast.Action != first) return;
         var best = float.PositiveInfinity;
-        MechanicActorSnapshot? target = null;
+        EncounterActor? target = null;
         foreach (var id in _marked)
         {
             if (world.Actor(id) is not { IsDead: false } a) continue;
             var distance = (Position(a) - cast.Location).LengthSq();
             if (distance < best) { best = distance; target = a; }
         }
-        if (target == null) return;
-        _marked.Remove(target.EntityId);
-        _active.Add(new(target.EntityId, Position(target), cast.Location, radius, 0, step, count, cast.Finish, interval));
+        if (target is not { } chosen) return;
+        _marked.Remove(chosen.EntityId);
+        _active.Add(new(chosen.EntityId, Position(chosen), cast.Location, radius, 0, step, count, cast.Finish, interval));
     }
 
-    internal void Observe(EncounterContext world, MechanicFeedEvent signal, DateTime at)
+    internal void Observe(EncounterContext world, EncounterEvent signal, DateTime at)
     {
-        if (signal is MechanicEventIcon mark && mark.IconId == icon) _marked.Add(mark.SourceId);
-        if (signal is not MechanicEventActionEffect { ActionType: 1 } effect ||
+        if (signal is ActorCue { Category: EncounterControlCategory.TargetIcon } mark && mark.Code == icon) _marked.Add(mark.SourceId);
+        if (signal is not ActionResolution { ActionType: 1 } effect ||
             (effect.ActionId != first && effect.ActionId != rest && effect.ActionId != last) || _active.Count == 0) return;
         var impact = world.Actor(effect.MainTargetId) is { } actor ? Position(actor) : new(effect.TargetPos.X, effect.TargetPos.Z);
         if (effect.MainTargetId == effect.CasterId) impact = impact.Quantized();
@@ -38,7 +38,7 @@ internal sealed class EncounterChaseSequence(uint icon, uint first, uint rest, u
         {
             var c = _active[i];
             var target = world.Actor(c.TargetId);
-            var next = EncounterChaseRules.Landing(c.PreviousPosition, target == null ? c.TargetPosition : Position(target), c.NextStepDistance);
+            var next = EncounterChaseRules.Landing(c.PreviousPosition, target == null ? c.TargetPosition : Position(target.Value), c.NextStepDistance);
             var distance = (next - impact).LengthSq();
             if (distance < best) { best = distance; index = i; }
         }
@@ -67,5 +67,5 @@ internal sealed class EncounterChaseSequence(uint icon, uint first, uint rest, u
         return snapshot with { Chasers = observed.ToArray(), ChasingHazards = local.ToArray(), Hazards = zones.ToArray() };
     }
 
-    internal static WPos Position(MechanicActorSnapshot actor) => new(actor.Position.X, actor.Position.Z);
+    internal static WPos Position(EncounterActor actor) => new(actor.Position.X, actor.Position.Z);
 }

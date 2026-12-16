@@ -3,9 +3,9 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.CompilerServices;
-using Candidate = MasterPlayer.MechanicRuntime.GridAStar.Search.Candidate;
+using Candidate = PreEcho.GridAStar.Search.Candidate;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 /// <summary>Filter reachable positions by an XZ disk. The disk constrains
 /// endpoints only. A route can leave the disk and come back.</summary>

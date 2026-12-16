@@ -36,6 +36,9 @@ public static class MobPullPolicy
         // EO guide, red names (row 34's screenshot identifies Orthos Specter).
         if (dungeonId == 3 && nameId is 12324 or 12322 or 12323 or 12183 or 12185 or 12221 or 12232)
             return false;
+        // Acheron's Quake (32470) and Rockfin's Aqua Spear (32500) can require cover.
+        if (dungeonId == 3 && nameId is 12166 or 12182)
+            return false;
         // Orthos Durga can outdamage potion recovery through auto-attacks alone.
         if (dungeonId == 3 && nameId == 12235)
             return false;

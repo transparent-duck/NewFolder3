@@ -4,7 +4,7 @@ using System.Collections.Generic;
 using System.Numerics;
 using System.Threading;
 using Dalamud.Hooking;
-using MasterPlayer.MechanicRuntime;
+using PreEcho;
 using FFXIVClientStructs.FFXIV.Client.Game.Network;
 using FFXIVClientStructs.FFXIV.Client.Network;
 
@@ -66,8 +66,8 @@ internal sealed unsafe class MechanicCastLocationCache : IDisposable
             var now = DateTime.UtcNow;
             _pending.Enqueue(new(entityId, packet->ActionId, packet->SpellId, packet->ActionType,
                 position, rotation, now, packet->CastTime));
-            _events.Add(new EncounterCastStarted(entityId, new(packet->ActionId, packet->ActionType == 1,
-                packet->TargetEntityId, rotation, position, packet->CastTime, packet->Interruptible)) { ObservedAt = now });
+            _events.Add(new EncounterCastStarted(entityId, new(packet->ActionId, packet->TargetEntityId,
+                position, rotation, packet->CastTime) { IsSpell = packet->ActionType == 1, Interruptible = packet->Interruptible }) { ObservedAt = now });
             reserved = false;
         }
         catch
@@ -126,7 +126,7 @@ internal sealed unsafe class MechanicCastLocationCache : IDisposable
         if (!_casts.TryGetValue(actor, out var observation) || observation.Type != actionType
             || observation.Action != action && observation.Spell != action
             || (now - observation.ObservedAt).TotalSeconds > observation.Duration + 2
-            || elapsed + MasterPlayer.MechanicRuntime.MechanicCastSnapshot.ProgressResetTolerance < observation.LastElapsed)
+            || elapsed + PreEcho.CastObservation.ProgressResetTolerance < observation.LastElapsed)
             return false;
         _casts[actor] = observation with { LastElapsed = elapsed };
         position = observation.Position;

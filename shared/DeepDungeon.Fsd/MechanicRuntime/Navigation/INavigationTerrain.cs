@@ -1,7 +1,7 @@
 using System;
 using System.Numerics;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 /// <summary>
 /// Agent-bound ground traversal. The adapter owns body clearance, raster error

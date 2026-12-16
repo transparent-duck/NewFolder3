@@ -1,8 +1,8 @@
-using DeepDungeon.MechanicGeometry;
-using DeepDungeon.MechanicPlanning;
+using PreEcho.Geometry;
+using PreEcho.Planning;
 using System.Threading;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 public sealed partial class EncounterHintPlanner
 {
@@ -198,7 +198,7 @@ public sealed partial class EncounterHintPlanner
     {
         if (!previous.Complete || previous.PredictedHits != 0 || previous.ReplanAtEnd ||
             previous.ReceiptGoal != null || q.Region != null || q.Snapshot.PositionGoal != null ||
-            q.Snapshot.Hints is { StackGoals.Length: > 0 } or { Goals.Length: > 0 } ||
+            q.Snapshot.Hints is { StackGoals.Length: > 0 } ||
             q.Snapshot.Knockbacks.Length != 0 || q.TimingBoundary != null || q.Displacement != null)
             return null;
         var points = previous.Points;

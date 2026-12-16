@@ -7,9 +7,16 @@ using DeepDungeon.Fsd.Dalamud.Runtime;
 using DeepDungeon.Fsd.Dalamud.Runtime.Floor;
 using DeepDungeon.Fsd.Dalamud.Runtime.Search;
 using FFXIVClientStructs.FFXIV.Client.Game.InstanceContent;
-using MasterPlayer.MechanicRuntime;
+using PreEcho;
 
 namespace DeepDungeon.Fsd.Dalamud.Coord;
+
+internal unsafe delegate InstanceContentDeepDungeon* DdAccessor();
+internal readonly record struct QuotaSearchRoom(int RoomIndex, Vector3 Center);
+internal readonly record struct QuotaSearchResult(bool Available, QuotaSearchRoom? Room);
+internal readonly record struct FloorActivity(bool PassageOpen, bool InCombat);
+internal enum ChestOvercapProgress { Ready, Waiting, PolicySkipped }
+internal enum FailureKind { Unreachable, Blocked, PassageRemoved, PassageUnobserved, PassageNoTransfer, InteractionUnconfirmed, InventoryUnconfirmed, ObservationUnavailable }
 
 /// <summary>Adapts floor observations and typed work outcomes to the route planner.</summary>
 internal sealed unsafe class SiteSearchBoundary
@@ -45,8 +52,10 @@ internal sealed unsafe class SiteSearchBoundary
         }
         if (best == null)
         {
-            // Exhausting one patrol does not complete the kill quota. Repeat
-            // the reachable rooms, including rooms whose last approach failed.
+            // Only restart a patrol that actually reached at least one room.
+            // With no viable room the controller still checks live targets and
+            // the gate on every tick, but cannot renew failed walks forever.
+            if (_quotaSearchedRooms.Count == 0) return default;
             _quotaSearchedRooms.Clear();
             _quotaFailedRooms.Clear();
         }
@@ -75,7 +84,7 @@ internal sealed unsafe class SiteSearchBoundary
         _driver.SetActivity(activity);
 
     /// <summary>Per-frame decision tick — driven from the floor update next
-    /// to the coverage update, before the coord pipeline ticks.</summary>
+    /// to the coverage update, before execution.</summary>
     internal void Tick()
     {
         var dd = _dd();
@@ -87,7 +96,7 @@ internal sealed unsafe class SiteSearchBoundary
 
     internal FloorKnowledge Floor => _driver.Floor;
 
-    /// <summary>Pipeline→scheduler channel: the bound op reports whether
+    /// <summary>The current task reports whether
     /// a meaningful action is in progress; the scheduler preserves the
     /// committed head only while true.</summary>
     internal bool CommitProtected

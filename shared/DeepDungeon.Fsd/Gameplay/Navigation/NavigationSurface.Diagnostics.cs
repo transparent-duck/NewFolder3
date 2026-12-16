@@ -3,9 +3,9 @@ using System.Diagnostics;
 using System.Linq;
 using System.Numerics;
 using System.Threading;
-using DeepDungeon.MechanicGeometry;
+using PreEcho.Geometry;
 using Gameplay.Dalamud.Movement;
-using MasterPlayer.MechanicRuntime;
+using PreEcho;
 
 namespace Gameplay.Dalamud.Navigation;
 
@@ -73,20 +73,22 @@ public sealed partial class NavigationSurface
     private void RecordPlan(long id, int generation, in NavigationRequest request, Vector2 previousDirection,
         PlanCompletion? completion, string decision, DateTime observedAt)
     {
+        if (_record == null) return;
         if (request.Encounter is { } snapshot)
         {
             var timed = new EncounterRouteRequest(snapshot, request.Now, request.PlayerId, request.Position,
                 request.Goal, request.GoalRadius, request.Speed, previousDirection) { Observation = request.Observation };
-            _record("coord-encounter-plan", BuildPlanRecord(id, generation, _generation,
+            _record?.Invoke("coord-encounter-plan", BuildPlanRecord(id, generation, _generation,
                 timed, completion, decision, observedAt, null));
         }
         else if (request.Region == null && (decision != "adopted" || completion?.Diagnostics.Work != "reuse"))
         {
-            _record("coord-spatial-plan", new
+            _record?.Invoke("coord-spatial-plan", new
             {
                 planId = id, generation, decision, observedAtUtc = observedAt, requestedAtUtc = request.Now,
                 startedUtc = completion?.StartedUtc, completedUtc = completion?.CompletedUtc,
                 computeMs = completion?.ComputeMilliseconds, reason = completion?.Route.Reason,
+                planResult = completion?.Route.PlanResult.ToString(),
                 attackApproachTarget = request.AttackApproachTarget == 0 ? (ulong?)null : request.AttackApproachTarget,
                 start = Position(request.Position), goal = Position(request.Goal),
             });
@@ -194,6 +196,9 @@ public sealed partial class NavigationSurface
                     bossTargetable = s.BossTargetable, bossDead = s.BossDead,
                     hintModule = s.Hints?.ModuleName,
                     keepMoving = s.Hints?.KeepMoving,
+                    walkLockStartUtc = s.Hints?.WalkLock?.Start,
+                    walkLockEndUtc = s.Hints?.WalkLock?.End,
+                    awaitingDisplacement = s.Hints?.AwaitingDisplacement,
                     displacement = Displacement(request.Displacement),
                     receiptDisplacement = Displacement(s.Displacement),
                     knockbacks = s.Knockbacks.Select(k => new {
@@ -201,8 +206,7 @@ public sealed partial class NavigationSurface
                         distance = Number(k.Source.Distance), kind = k.Source.Kind.ToString(),
                         immunityStatusId = k.PathDependentImmunityStatus,
                         actionId = k.Timing.ActionId, effectRowId = k.Timing.EffectRowId,
-                        effectDelaySeconds = Number(k.Timing.EffectDelay),
-                        inputLockSeconds = Number(k.Timing.InputLockDuration),
+                        timingAvailable = k.Timing.Available,
                         applicationDelaySeconds = Number(k.Timing.ApplicationDelay),
                         movementDurationSeconds = Number(k.Timing.Duration), durationEstimated = k.Timing.DurationEstimated,
                     }).ToArray(),
@@ -297,6 +301,7 @@ public sealed partial class NavigationSurface
         if (state == _lastDiagState && now - _lastDiag < DiagnosticInterval) return;
         _lastDiagState = state;
         _lastDiag = now;
+        if (_record == null) return;
         var s = _diagnosticSnapshot;
         var r = _route;
         var player = new WPos(_diagnosticPosition.X, _diagnosticPosition.Z);
@@ -314,7 +319,7 @@ public sealed partial class NavigationSurface
                 waitingSegment = Vector2.DistanceSquared(a.Position, b.Position) < 1e-6f,
             };
         }
-        _record("coord-encounter", new
+        _record?.Invoke("coord-encounter", new
         {
             schema = 2, planner = "ai-hints-auto", scoreKind = "hint-constraint-violations", observedAtUtc = now,
             solver = Solver, work = _planDiagnostics.Work,
@@ -341,7 +346,7 @@ public sealed partial class NavigationSurface
                 searching = attack.Searching, stand = attack.Path is { } path ? Position(path.Points[^1]) : null,
                 search = RegionSearch(attack, now),
             } : null,
-            leg, failure = _failure,
+            leg, failure = Failure, planResult = (_route?.PlanResult ?? _failure.Result).ToString(),
             position = Position(_diagnosticPosition), positionObservedAtUtc = _diagnosticAtUtc,
             observedDisplacementXZ = hasPreviousPosition ? Number(Vector2.Distance(
                 new(_positionSample.X, _positionSample.Z), new(_diagnosticPosition.X, _diagnosticPosition.Z))) : null,

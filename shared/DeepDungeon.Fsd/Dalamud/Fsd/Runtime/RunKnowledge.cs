@@ -107,7 +107,6 @@ internal sealed class FloorKnowledge
     internal bool HoardRevealed { get; private set; }
     internal (uint EntityId, ulong GameObjectId, Vector3 Position, int RoomIndex)? ObservedBandedChest { get; private set; }
     internal FloorHoardProjection HoardProjection { get; set; }
-    internal int DeferredRequiredChestCount { get; set; }
     internal readonly FloorChestLedger ChestLedger = new();
     internal readonly List<RawWorldPosition> ObservedSightPositions = new();
 
@@ -304,14 +303,6 @@ internal sealed class FloorKnowledge
     // ---- scheduler-visible derived state (written by the work scheduler,
     // read by compatibility projections and telemetry) ----
     internal HoardEvidenceState EvidenceState { get; set; } = HoardEvidenceState.Disabled;
-    internal int RequiredWorkRemaining { get; set; }
-    internal int PendingWorkCount { get; set; }
-    internal bool PendingIntelWork { get; set; }
-    internal bool SearchObligationsResolved { get; set; }
-    /// <summary>Set after the scheduler's first real work decision — callers
-    /// must not read default-zero counters as "floor resolved".</summary>
-    internal bool WorkDecisionInitialized { get; set; }
-    internal bool PendingBandedWork { get; set; }
     internal string SelectionSource { get; set; } = "none";
     internal double? ActiveHoardRate { get; set; }
 }

@@ -1,6 +1,6 @@
 using DeepDungeon.Fsd.Runtime;
 using global::Dalamud.Plugin.Services;
-using MasterPlayer.MechanicRuntime;
+using PreEcho;
 
 namespace DeepDungeon.Fsd.Dalamud.Runtime.Scenarios;
 

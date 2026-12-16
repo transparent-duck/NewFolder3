@@ -2,9 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Threading;
-using DeepDungeon.MechanicGeometry;
+using PreEcho.Geometry;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 /// <summary>Common-safe direct routes, then safe-interval search over timed
 /// hint constraints. Frame-scoped delegates are consumed synchronously.</summary>
@@ -62,10 +62,13 @@ public sealed partial class EncounterHintPlanner
             var stopped = q.Position + q.Motion.Advance(ref velocity, Vector2.Zero, .25);
             EncounterRoutePoint[] hold = [new(q.Position, 0), new(stopped, .25) { CommandVelocity = Vector2.Zero }];
             var check = EncounterCandidateValidator.Evaluate(q, hold, .25);
-            return Route(q, EncounterRouteKind.Ready, hold, check.Violations, check.Exposure, 0, "hint-movement-hold") with
-                { AllowCorrection = false, Complete = snapshot.PositionGoal is not { RequiresStatusReceipt: true } };
+            Solver = "hold";
+            Work = snapshot.Hints?.AwaitingDisplacement == true ? "awaiting-displacement-timing" : "hint-movement-hold";
+            return Route(q, EncounterRouteKind.Ready, hold, check.Violations, check.Exposure, 0, Work) with
+                { AllowCorrection = false, Complete = false };
         }
 
+        q = q.ForSimulation();
         // A later displacement with missing timing cannot invalidate earlier walking.
         // Keep the launch geometry but do not assign a time to the displacement.
         KnockbackPrediction? unresolved = null;

@@ -17,11 +17,6 @@ public sealed class FsdSettings
     public bool NecromancerAutoOpenBronzeChest { get; set; } = true;
     public bool AggressiveChestInteraction { get; set; }
     public float NecromancerChestInteractDistance { get; set; } = 2.0f;
-    public bool NecromancerShowRoomCenterOverlay { get; set; } = true;
-    public bool NecromancerShowTrapOverlay { get; set; } = true;
-    public bool NecromancerShowRoomPathOverlay { get; set; } = true;
-    public bool NecromancerShowWaypointOverlay { get; set; } = true;
-    public bool NecromancerShowBgCollisionOverlay { get; set; } = true;
     public bool NecromancerAutoBandedFarmEnabled { get; set; } = true;
     public float NecromancerBandedScanRadius { get; set; } = 30f;
     public float NecromancerBandedStandSeconds { get; set; } = 2.5f;

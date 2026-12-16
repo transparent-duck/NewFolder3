@@ -17,7 +17,7 @@ internal sealed partial class FloorExplorationController
         if (_lastDemiclones == stock) return;
         var previous = _lastDemiclones;
         _lastDemiclones = stock;
-        RecordReplayEvent("orthos-demiclone-stock", new
+        RecordReplayEvent?.Invoke("orthos-demiclone-stock", new
         {
             floor = Floor, previous, stock, recentSilverChest = RecentChest(FloorChestKind.Silver)?.EntityId
         });
@@ -27,7 +27,7 @@ internal sealed partial class FloorExplorationController
     {
         if (IsDisposed) return;
         _ctx.Knowledge.Floor?.RecordConfirmedStoneUse(typeId);
-        RecordReplayEvent("demiclone-use-observed", new { floor = Floor, typeId });
+        RecordReplayEvent?.Invoke("demiclone-use-observed", new { floor = Floor, typeId });
     }
 
     internal void ObserveMagiciteUse(byte typeId)
@@ -37,7 +37,7 @@ internal sealed partial class FloorExplorationController
         if (ItemUse.Pending is { Key.Kind: FloorItemUseKind.Stone } pending && pending.Key.ItemId == typeId)
             pending.ObserveAuthoritativeConfirmation();
         _magiciteAwaitingRelease = true;
-        RecordReplayEvent("magicite-use-observed", new { floor = Floor, typeId });
+        RecordReplayEvent?.Invoke("magicite-use-observed", new { floor = Floor, typeId });
     }
 
     private unsafe bool AwaitingFloorClearRelease()

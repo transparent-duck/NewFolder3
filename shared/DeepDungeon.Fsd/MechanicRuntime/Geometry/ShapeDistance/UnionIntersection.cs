@@ -1,4 +1,4 @@
-namespace DeepDungeon.MechanicGeometry;
+namespace PreEcho.Geometry;
 
 [SkipLocalsInit]
 public sealed class SDIntersection : ShapeDistance // max distance func

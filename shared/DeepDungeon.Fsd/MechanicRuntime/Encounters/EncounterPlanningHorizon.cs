@@ -1,4 +1,4 @@
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 internal static class EncounterPlanningHorizon
 {
@@ -40,6 +40,6 @@ internal static class EncounterPlanningHorizon
         if (q.Snapshot.Hints is { } hints)
         { Include(hints.ModeActivation); Include(hints.ModeFinish); }
         // Include the last event itself and a terminal hold after that event.
-        return end + DeepDungeon.MechanicPlanning.ControlMath.Knot;
+        return end + PreEcho.Planning.ControlMath.Knot;
     }
 }

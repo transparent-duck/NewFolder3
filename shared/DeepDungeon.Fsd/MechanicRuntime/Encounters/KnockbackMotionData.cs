@@ -1,14 +1,14 @@
 using System.Buffers.Binary;
-using DeepDungeon.MechanicGeometry;
+using PreEcho.Geometry;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 /// <summary>Detached native-data timing. Inferred duration is distinguished from an observed effect row.</summary>
 public readonly record struct KnockbackMotionTiming(double ApplicationDelay, double Duration,
     uint ActionId = 0, uint EffectRowId = 0, bool DurationEstimated = false, string? TimelineKey = null)
 {
-    // A stun can fix the launch position before the action effect and
-    // prevent walking after landing. Both offsets start at the launch lock.
+    // Derived only for simulation. The original forecast is timed at the
+    // effect and remains independent of any restriction on walking.
     public double EffectDelay { get; init; }
     public double InputLockDuration { get; init; }
     internal double MovementDelay => EffectDelay + ApplicationDelay;
@@ -28,7 +28,7 @@ internal static class KnockbackMotionData
     private static readonly Dictionary<uint, HashSet<(ushort Row, byte Extra)>> ObservedRows = new();
     private static Lumina.Excel.Sheets.Knockback[]? _rows;
 
-    internal static void Observe(MechanicEventActionEffect action)
+    internal static void Observe(ActionResolution action)
     {
         if (action.ActionType != 1) return;
         foreach (var target in action.Targets)
@@ -68,9 +68,8 @@ internal static class KnockbackMotionData
             // Without an observed row this is a data-derived estimate, not a
             // proved bound: an effect can add Param0 to a different base distance.
             // Never present a same-distance match as an identified native row.
-            if (!float.IsFinite(speed))
-                foreach (var row in rows)
-                    if (row.Speed > 0) speed = Math.Min(speed, row.Speed);
+            // No compatible row means unknown travel time. A speed belonging
+            // to an unrelated effect cannot establish a usable bound.
             var delay = ApplicationDelay(timelineKey);
             profile = new(delay ?? double.PositiveInfinity,
                 float.IsFinite(speed) ? Math.Max(0, (double)distance) / speed : double.PositiveInfinity,

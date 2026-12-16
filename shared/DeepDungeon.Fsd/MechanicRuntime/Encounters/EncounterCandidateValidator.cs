@@ -1,6 +1,6 @@
-using DeepDungeon.MechanicGeometry;
+using PreEcho.Geometry;
 using System.Threading;
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 public sealed record EncounterCandidateAssessment(int Violations, float Exposure, bool GeometryValid,
     bool Complete, bool StaleChase, double FirstViolation, EncounterHazard[] ChaseConstraints,
@@ -16,7 +16,7 @@ public static class EncounterCandidateValidator
         ReadOnlySpan<EncounterRoutePoint> points, double horizon)
     {
         if (points.Length == 0) return new(1, 0, false, false, false, 0, [], [], double.PositiveInfinity, false);
-        var q = request with { Position = points[0].Position };
+        var q = request.ForSimulation() with { Position = points[0].Position };
         var simulation = new EncounterSimulation(q, 0, Math.Max(.001, horizon), CancellationToken.None, collectConstraints: true);
         var state = simulation.CreateState();
         for (var i = 1; i < points.Length; ++i)

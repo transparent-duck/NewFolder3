@@ -1,7 +1,7 @@
 using System.Numerics;
-using DeepDungeon.MechanicGeometry;
+using PreEcho.Geometry;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 public interface INavigationGrid : INavigationTerrain
 {
@@ -19,8 +19,59 @@ public interface INavigationGrid : INavigationTerrain
 /// Its topology and cell queries are safe on a worker for the life of the instance.</summary>
 public interface INavigationBitmap : INavigationGrid { }
 
-/// <summary>A spatial route already found on this terrain; passed unchanged to the follower.</summary>
-public sealed record NavigationPath(INavigationGrid Terrain, Vector3[] Points);
+/// <summary>A spatial route already found on this terrain.</summary>
+public sealed record NavigationPath(INavigationGrid Terrain, Vector3[] Points)
+{
+    internal SpatialJoin? Join(INavigationGrid grid, Vector3 player) =>
+        new SpatialPolyline(Points).Join(grid, player, 0);
+}
+
+// Steering towards a vertex does not consume it. When rebuilding the path,
+// retain the segment end only if we joined partway along that segment.
+internal readonly record struct SpatialJoin(Vector3 Aim, int SegmentEnd, bool AtVertex)
+{
+    internal int Next => AtVertex ? SegmentEnd + 1 : SegmentEnd;
+}
+
+// Read the search result or its executable XZ route without copying either.
+internal readonly struct SpatialPolyline
+{
+    private readonly Vector3[]? _path;
+    private readonly EncounterRoutePoint[]? _route;
+    internal SpatialPolyline(Vector3[] path) => _path = path;
+    internal SpatialPolyline(EncounterRoutePoint[] route) => _route = route;
+    private int Count => _path?.Length ?? _route!.Length;
+    private Vector3 this[int index] => _path != null ? _path[index]
+        : new(_route![index].Position.X, 0, _route[index].Position.Y);
+
+    internal SpatialJoin? Join(INavigationGrid grid, Vector3 player, int first)
+    {
+        for (int i = Count - 1; i >= first; --i)
+        {
+            var end = this[i];
+            if (grid.CanTraverse(player, end)) return new(end, i, true);
+            if (i == 0) break;
+            var start = this[i - 1];
+            var leg = new Vector2(end.X - start.X, end.Z - start.Z);
+            var along = Vector2.Dot(new(player.X - start.X, player.Z - start.Z), leg);
+            if (along <= 0 || along >= leg.LengthSquared()) continue;
+            var projected = Vector3.Lerp(start, end, along / leg.LengthSquared());
+            if (!grid.CanTraverse(player, projected) || !grid.CanTraverse(projected, end)) continue;
+            // Cut the corner where possible. Each accepted shortcut must
+            // still connect both sides on the current grid.
+            var entry = projected;
+            var blocked = end;
+            for (int probe = 0; probe < 4; ++probe)
+            {
+                var mid = (entry + blocked) * .5f;
+                if (grid.CanTraverse(player, mid) && grid.CanTraverse(mid, end)) entry = mid;
+                else blocked = mid;
+            }
+            return new(entry, i, false);
+        }
+        return null;
+    }
+}
 
 public static class NavigationGrid
 {
@@ -148,7 +199,7 @@ internal sealed class LocalNavigationGrid : INavigationGrid
 
 internal sealed class EncounterTerrain(EncounterPlanningSnapshot snapshot) : INavigationTerrain
 {
-    public bool CanStand(Vector3 position) => snapshot.Arena.Contains(new DeepDungeon.MechanicGeometry.WPos(position.X, position.Z) - snapshot.ArenaCenter)
+    public bool CanStand(Vector3 position) => snapshot.Arena.Contains(new PreEcho.Geometry.WPos(position.X, position.Z) - snapshot.ArenaCenter)
         && CanTraverse(position, position);
     public bool CanTraverse(Vector3 from, Vector3 to) =>
         EncounterGeometry.GeometryLegal(snapshot, new(from.X, from.Z), new(to.X, to.Z));
@@ -182,7 +233,7 @@ internal sealed class EncounterTerrainGrid : INavigationGrid
         {
             if ((i & 255) == 0) token.ThrowIfCancellationRequested();
             var p = Positions[i] = new(OriginX + i % Width * Resolution, OriginZ + i / Width * Resolution);
-            Walkable[i] = snapshot.Arena.Contains(new DeepDungeon.MechanicGeometry.WPos(p.X, p.Y) - snapshot.ArenaCenter)
+            Walkable[i] = snapshot.Arena.Contains(new PreEcho.Geometry.WPos(p.X, p.Y) - snapshot.ArenaCenter)
                 && EncounterGeometry.GeometryLegal(_topology, p, p);
         }
         for (var i = 0; i < count; ++i)
@@ -202,7 +253,7 @@ internal sealed class EncounterTerrainGrid : INavigationGrid
         ((int)MathF.Round((point.X - OriginX) / Resolution), (int)MathF.Round((point.Z - OriginZ) / Resolution));
     public Vector3 GridToWorld(int x, int y) => new(OriginX + x * Resolution, 0, OriginZ + y * Resolution);
     public bool IsFree(int x, int y) => (uint)x < Width && (uint)y < Height && Walkable[y * Width + x];
-    public bool CanStand(Vector3 position) => _topology.Arena.Contains(new DeepDungeon.MechanicGeometry.WPos(position.X, position.Z) - _topology.ArenaCenter)
+    public bool CanStand(Vector3 position) => _topology.Arena.Contains(new PreEcho.Geometry.WPos(position.X, position.Z) - _topology.ArenaCenter)
         && CanTraverse(position, position);
     public bool CanTraverse(Vector3 from, Vector3 to) =>
         EncounterGeometry.GeometryLegal(_topology, new(from.X, from.Z), new(to.X, to.Z));

@@ -1,4 +1,4 @@
-namespace DeepDungeon.MechanicGeometry;
+namespace PreEcho.Geometry;
 
 // 2d vector that represents world-space direction on XZ plane
 [SkipLocalsInit]

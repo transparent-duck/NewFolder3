@@ -1,6 +1,6 @@
-using DeepDungeon.MechanicGeometry;
+using PreEcho.Geometry;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 internal sealed class Pt60Encounter() : EncounterModule(new(-600, -300), new ArenaBoundsSquare(19.5f))
 {
@@ -68,15 +68,15 @@ internal sealed class Pt60Encounter() : EncounterModule(new(-600, -300), new Are
         _steps = _clockwise = 0;
     }
 
-    protected override void Observe(EncounterContext context, MechanicFeedEvent signal, DateTime time)
+    protected override void Observe(EncounterContext context, EncounterEvent signal, DateTime time)
     {
-        if (signal is MechanicEventMapEffect { Index: 0, State: 0x00020001 or 0x00200010 } map)
+        if (signal is ArenaChange { Index: 0, State: 0x00020001 or 0x00200010 } map)
         {
             _clockwise = map.State == 0x00020001 ? 1 : -1;
             _marchAt = time.AddSeconds(16.2);
             PredictMarch();
         }
-        if (signal is not MechanicEventActionEffect { ActionType: 1 } effect) return;
+        if (signal is not ActionResolution { ActionType: 1 } effect) return;
         if (effect.ActionId == 44872) _spines.Clear();
         if (effect.ActionId != 44909 || _sweeps.Count == 0) return;
         var angle = (effect.RotationInt * (MathF.Tau / 65535) - MathF.PI).Radians();

@@ -1,6 +1,6 @@
-using DeepDungeon.MechanicGeometry;
+using PreEcho.Geometry;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 // A frozen group of candidate stack positions at one resolution. Members of a
 // party never move with a simulated marker unless they are the controlled actor.

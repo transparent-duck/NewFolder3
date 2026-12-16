@@ -6,7 +6,6 @@ using System;
 using System.Collections.Generic;
 using DeepDungeon.Fsd.Core;
 using DeepDungeon.Fsd.Runtime;
-using DeepDungeon.Fsd.Dalamud.Debug.BgCollision;
 using DeepDungeon.Fsd.Dalamud.GameState;
 using DeepDungeon.Fsd.Dalamud.Runtime.Helpers;
 using FFXIVClientStructs.FFXIV.Client.Game.Event;
@@ -29,7 +28,7 @@ namespace DeepDungeon.Fsd.Dalamud
         private readonly IRunTelemetryObserver? _runTelemetryObserver;
         private readonly FsdStartAuthorizationCallback? _tryAuthorizeFsdStart;
         private readonly Func<string?>? _fsdStartDenialNoticeProvider;
-        private readonly MasterPlayer.MechanicRuntime.IEncounterSource _encounters;
+        private readonly PreEcho.IEncounterSource _encounters;
         private readonly Func<IBossMovementStrategy>? _spinBossMovementFactory;
         private readonly Action<DeepDungeonStateSnapshot>? _stateObserver;
         private readonly NativeDeepDungeonLogMessageSource _logMessageSource;
@@ -40,8 +39,6 @@ namespace DeepDungeon.Fsd.Dalamud
         private int _fsfScenarioIndex = 1;
         private bool _fsfLoopInfinite = false;
         private int _fsfLoopCount = 1;
-        private string? _runLogExportNotice;
-        private bool _runLogExportFailed;
         
         private bool _currentInDeepDungeon = false;
         private DeepDungeonStateSnapshot _currentDeepDungeonState = new(
@@ -53,8 +50,6 @@ namespace DeepDungeon.Fsd.Dalamud
             FloorKind: DeepDungeonFloorKind.Unknown,
             IsTransitioning: false,
             Revision: 0);
-        private readonly BgCollisionDebugOverlay _bgCollisionDebug = new();
-        private bool _showBgCollisionOverlay;
         private readonly Dictionary<uint, PomanderVisual[]> _pomanderVisualCache = new();
 		private readonly Dictionary<uint, MagiciteVisual[]> _magiciteVisualCache = new();
         private readonly Dictionary<uint, ISharedImmediateTexture?> _iconTextureCache = new();
@@ -87,7 +82,7 @@ namespace DeepDungeon.Fsd.Dalamud
 
         internal FsdEngine(
             FsdSettings configuration,
-            MasterPlayer.MechanicRuntime.IEncounterSource encounterSource,
+            PreEcho.IEncounterSource encounterSource,
             FsdExecutionLease executionLease,
             string hostIdentity,
             string hostVersion,
@@ -102,8 +97,6 @@ namespace DeepDungeon.Fsd.Dalamud
         {
             _encounters = encounterSource;
             _configuration = configuration;
-            _checkpointPath = Path.Combine(pluginConfigDirectory, "FsdProgressionPause.json");
-            LoadProgressionCheckpoint();
             Map.FloorMapSource.Live?.Initialize(pluginConfigDirectory);
             Map.FloorMapSource.Select(_configuration.UseBuiltInFloorMaps);
             _executionLease = executionLease;

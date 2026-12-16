@@ -1,4 +1,4 @@
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 public enum EncounterReadinessKind { Waiting, Approach, Ready, Unsupported, Faulted }
 

@@ -1,6 +1,6 @@
 using System.Numerics;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 public enum NavigationCommandKind { Move, Wait, Complete, Replan }
 public readonly record struct NavigationCommand(NavigationCommandKind Kind, Vector2 Target,
@@ -63,7 +63,9 @@ public sealed class NavigationFollower
         }
         _plan = plan; _index = 0; _correctedEnd = -1; _waitedForReceipt = false;
     }
-    public NavigationCommand Step(in NavigationObservation observation)
+    public NavigationCommand Step(in NavigationObservation observation) => Step(observation, null);
+
+    internal NavigationCommand Step(in NavigationObservation observation, SpatialJoin? spatial)
     {
         if (observation.MovementLocked || observation.ForcedMovement)
             return new(NavigationCommandKind.Wait, observation.Position);
@@ -78,6 +80,14 @@ public sealed class NavigationFollower
         if (_lastCorrection is { } previous && observation.Velocity.LengthSquared() > .01f
             && Vector2.DistanceSquared(observation.Position, previous) > CorrectionLimit * CorrectionLimit)
             _lastCorrection = null;
+        // The aim can lie inside a segment. Only the actual destination
+        // has arrival tolerance, correction and completion semantics.
+        if (spatial is { } join)
+        {
+            _index = join.SegmentEnd - 1;
+            if (join.Next < points.Length)
+                return new(NavigationCommandKind.Move, new(join.Aim.X, join.Aim.Z));
+        }
         Vector2? correction = null;
         for (; _index + 1 < points.Length; ++_index)
         {

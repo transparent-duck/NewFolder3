@@ -1,6 +1,6 @@
-using DeepDungeon.MechanicGeometry;
+using PreEcho.Geometry;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 internal sealed class Pt90Encounter() : CastEncounter(new(-300, -300), new ArenaBoundsSquare(20, 45.Degrees()), new()
 {
@@ -14,7 +14,7 @@ internal sealed class Pt90Encounter() : CastEncounter(new(-300, -300), new Arena
         base.CastStarted(context, cast);
         if (cast.Action == 44266)
         {
-            cast.BindKnockback(context.Player!, 30, DisplacementKind.DirForward);
+            cast.BindKnockback(context.LocalPlayer, 30, DisplacementKind.DirForward);
             // Keep the one-metre landing clearance used by this arena.
             cast.Displacement = cast.Displacement!.Value with { UnsafeLanding =
                 new SDInvertedRect(Center, 45.Degrees(), 19, 19, 19) };

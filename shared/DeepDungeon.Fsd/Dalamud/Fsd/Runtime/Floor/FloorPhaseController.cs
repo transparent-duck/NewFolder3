@@ -5,7 +5,6 @@ using System.Numerics;
 using DeepDungeon.Fsd.Core;
 using global::Dalamud.Game.ClientState.Conditions;
 using global::Dalamud.Game.ClientState.Objects.Types;
-using global::Dalamud.Plugin.Services;
 using DeepDungeon.Fsd.Dalamud.GameState;
 using DeepDungeon.Fsd.Dalamud.Runtime;
 using DeepDungeon.Fsd.Dalamud.Runtime.Helpers;
@@ -30,7 +29,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 		private readonly NativeDeepDungeonLogMessageSource _logMessageSource;
 		private NavigationHelper? _navHelper;
 		private ChatWatchers? _chatWatchers;
-		private DeepDungeonRunRecorder? _runRecorder;
+		private Action<string, object>? RecordReplayEvent => _ctx?.RecordDiagnostic;
 		private FloorEvidenceJournal? _floorEvidenceJournal;
 		private readonly PomanderManager _pomanderManager = new();
 		private readonly EnemyChaseHelper _chaseHelper = new();
@@ -52,6 +51,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 		private DateTime _nextNativeIntuitionPollAt = DateTime.MinValue;
 		private DateTime _lastObjectEvidenceTelemetryAt = DateTime.MinValue;
 		private DateTime _lastObjectEvidenceUnavailableAt = DateTime.MinValue;
+        private long? _missingEvidenceSince;
 		private static readonly TimeSpan NativeIntuitionPollInterval = TimeSpan.FromMilliseconds(250);
 		private readonly record struct NativeIntuitionState(bool IsActive, int Count, bool IsUsable);
 		public FloorPhase CurrentPhase => _phase;
@@ -74,7 +74,6 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
             CancelActiveMovement();
         }
 		public string Status => _status;
-		public string? RunRecorderPath => _runRecorder?.FilePath;
 		public ObjectiveArbiterDecision CurrentObjectiveDecision => _floorRuntime?.Objectives.ObjectiveDecision ?? default;
 		public bool AllowsCombatChannel =>
 			_floorRuntime is { IsDisposed: false } &&
@@ -117,7 +116,6 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
             _earlyIntuitionResult = null;
             _intuitionScopeDuringTransition = false;
             _observingInheritance = false;
-			context.RecordDiagnostic = RecordReplayEvent;
 			_chaseHelper.CanSelectNewTarget = context.CanSelectNewCombatTarget;
 			_navHelper = new NavigationHelper(_ctx.Navigator);
             _terminalRooms = new TerminalRoomController(context, _navHelper, status => _status = status,
@@ -125,7 +123,6 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 			DisposeChatWatchers();
 			_chatWatchers = new ChatWatchers(_logMessageSource);
 			_chatWatchers.StateChanged += OnChatWatchersStateChanged;
-			CloseRunRecording("controller-reinitialized");
 			_chaseHelper.Reset();
 			_phase = FloorPhase.FloorSetup;
 			_wasTransitioning = false;
@@ -138,9 +135,9 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 			_nextNativeIntuitionPollAt = DateTime.MinValue;
 			_lastObjectEvidenceTelemetryAt = DateTime.MinValue;
 			_lastObjectEvidenceUnavailableAt = DateTime.MinValue;
+            _missingEvidenceSince = null;
 			_floorRuntime?.ResetPermissionBlocks();
 			_floorRuntime?.ResetEngagedTargetProgress();
-			_runRecorder = new DeepDungeonRunRecorder(BuildRecorderSessionName());
 			try
 			{
 				_floorEvidenceJournal = new FloorEvidenceJournal(_floorEvidenceObserver);
@@ -152,17 +149,18 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 				Service.Log.Error($"[FloorEvidenceJournal] Initialization failed; floor evidence will not be recorded: {ex}");
 			}
 			_status = "Initialized";
-			RecordReplayEvent("controller-initialized", new
-			{
-				mode = _ctx?.Duty.IsInDuty == true ? "in-duty" : "unknown",
-				recorderFile = System.IO.Path.GetFileName(_runRecorder.FilePath)
-			});
 			Service.Log.Info("[FloorPhase] Controller initialized");
-			Service.Log.Info($"[FloorPhase] DD run recorder -> {_runRecorder.FilePath}");
 		}
 
-		public unsafe void Update(IFramework _)
+		public void Update()
 		{
+			UpdateFloor(out var combat);
+			TickCombatChannel(combat);
+		}
+
+		private unsafe void UpdateFloor(out FloorCombatPlan? combat)
+		{
+			combat = null;
 			_floorRuntime?.ItemUse.BeginUpdate();
 			if (_ctx == null || _terminalRooms == null)
 				return;
@@ -270,7 +268,9 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 					activeRuntime.IngestKnowledge(dd);
 
                 if (_ctx.StatusIsError) return;
-                if (activeRuntime.UpdateProgressionItems(dd))
+                if (activeRuntime.Kind == FloorRuntimeKind.Normal)
+                    combat = activeRuntime.ObserveCombat(dd);
+                if (activeRuntime.UpdateProgressionItems(dd, combat.GetValueOrDefault()))
                 {
                     CancelActiveMovement();
                     return;
@@ -278,26 +278,30 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 
 				// Observation -> work decision -> completion check -> exec:
 				// the site scheduler commits THIS update's selected work
-				// before harvest/objective decisions and the pipeline tick.
+				// before harvest checks and execution.
 				if (activeRuntime.UsesSiteCoordination &&
 				    _phase == FloorPhase.FloorActive)
-					activeRuntime.PrepareNormalDecision(dd);
+					activeRuntime.PrepareNormalDecision(dd, combat.GetValueOrDefault());
 
                 if (_ctx.StatusIsError) return;
-                if (activeRuntime.TryFinishHarvest(dd)) return;
+                if (activeRuntime.FinishFloorDecision(dd)) return;
                 if (activeRuntime.TryUseHohMagicite(dd) || activeRuntime.PrepareHohPassage(dd))
                 {
                     CancelActiveMovement();
                     return;
                 }
-				activeRuntime.RefreshObjectiveDecision(dd);
+                // Boss movement requires prior permission. Normal execution can finish
+                // its work this frame, so publish its remaining channels afterwards.
+                if (!activeRuntime.UsesSiteCoordination) activeRuntime.RefreshObjectiveDecision(dd, combat.GetValueOrDefault());
 				switch (_phase)
 				{
 					case FloorPhase.FloorSetup:
 						activeRuntime.UpdateFloorSetup(dd);
 						break;
 					case FloorPhase.FloorActive:
-						activeRuntime.UpdateFloorActive(dd);
+						var plan = combat ?? throw new InvalidOperationException("Missing ordinary floor tactics.");
+                        var preference = activeRuntime.UpdateFloorActive(dd, plan);
+                        combat = plan with { Preference = preference, Pulls = activeRuntime.Pulls };
 						break;
 					case FloorPhase.BossFloor:
 						activeRuntime.Boss.Update(dd);
@@ -311,11 +315,12 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 						break;
 				}
 
-				activeRuntime.RefreshObjectiveDecision(dd);
+                if (activeRuntime.UsesSiteCoordination) activeRuntime.RefreshObjectiveDecision(dd, combat.GetValueOrDefault());
 			}
 			catch (Exception ex)
 			{
-                SuspendBossMovement();
+                combat = null;
+				CancelActiveMovement();
 				_floorRuntime?.Objectives.ClearObjectiveDecision();
 				Service.Log.Error($"[FloorPhase] Update error: {ex.Message}\n{ex.StackTrace}");
 			}
@@ -328,53 +333,8 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 			CancelActiveMovement();
 			_chaseHelper.Reset();
 			DisposeChatWatchers();
-			if (_runRecorder != null)
-			{
-				RecordReplayEvent("controller-disposed", new
-				{
-					phase = _phase.ToString(),
-					status = _status
-				});
-				_runRecorder.Dispose();
-				_runRecorder = null;
-			}
 			_floorEvidenceJournal?.Dispose();
 			_floorEvidenceJournal = null;
-		}
-
-		public void CloseRunRecording(string reason, object? details = null)
-		{
-			if (_runRecorder == null)
-				return;
-
-			DeepDungeonRunRecorder recorder = _runRecorder;
-			RecordReplayEvent("run-recorder-closing", new
-			{
-				reason,
-				phase = _phase.ToString(),
-				status = _status,
-				floor = _floorRuntime?.Floor ?? 0,
-				details
-			});
-			recorder.Dispose();
-			_runRecorder = null;
-
-			try
-			{
-				_runTelemetryObserver?.ObserveRunRecordingClosed(
-					new RunRecordingClosedTelemetry(
-						recorder.StartedAtUtc,
-						DateTime.UtcNow,
-						recorder.FilePath,
-						reason,
-						_ctx?.DetailedMap.ScenarioKey,
-						_ctx?.DetailedMap.Policy == DetailedMapRuntimePolicy.DetailedMap,
-						ControlledSurvey: false));
-			}
-			catch (Exception ex)
-			{
-				Service.Log.Error($"[RunTelemetry] Host run-recording observer failed: {ex}");
-			}
 		}
 
 		public void CancelActiveMovement()
@@ -386,18 +346,16 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 				_navHelper?.Cancel();
 		}
 
-		public bool TickCombatChannel(out string status)
+		private void TickCombatChannel(FloorCombatPlan? combat)
 		{
-			status = string.Empty;
 			var context = _ctx;
 			if (_floorRuntime is { Kind: FloorRuntimeKind.Boss } bossRuntime && !bossRuntime.Boss.AllowsCombatAssist)
 			{
 				context?.CombatAssist.Suspend();
-				status = _status;
-				return false;
+				return;
 			}
 			if (context == null || context.FarmingPlan?.ReusesSave == true || _floorRuntime is not { IsDisposed: false })
-				return false;
+				return;
 
 			// Looking away is required even while a non-combat objective
 			// prevents selecting a target, such as approaching a coffer.
@@ -405,9 +363,8 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 				context,
 				context.Duty.IsBossFloor,
 				context.Duty.PassageOpen,
-				AllowsCombatChannel,
-				out status);
-			return true;
+				AllowsCombatChannel || combat is { InCombat: true },
+                combat);
 		}
 
         public Vector3? CachedHoardIndicatorPos => _ctx?.Knowledge.Floor?.ExactHoardPosition;
@@ -433,7 +390,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 			    (refresh.MaterialChanged || now - _lastObjectEvidenceTelemetryAt >= TimeSpan.FromSeconds(1)))
 			{
 				_lastObjectEvidenceTelemetryAt = now;
-				RecordReplayEvent("floor-object-evidence-refreshed", new
+				RecordReplayEvent?.Invoke("floor-object-evidence-refreshed", new
 				{
 					floor = runtime.Floor,
 					floorGeneration = runtime.Generation,
@@ -462,14 +419,26 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 			}
 
 			if (snapshot?.Available == true)
-				return true;
+            {
+                _missingEvidenceSince = null;
+                return true;
+            }
 
-			runtime.Objectives.ClearObjectiveDecision();
+            runtime.WaitForFloorEvidence();
+            _missingEvidenceSince ??= Environment.TickCount64;
+            if (Environment.TickCount64 - _missingEvidenceSince >= 30000)
+            {
+                CancelActiveMovement();
+                _ctx!.StatusIsError = true;
+                _ctx.StatusLine = _status = "無法取得樓層物件觀測，已停止並保留副本。";
+                return false;
+            }
+            runtime.Objectives.ClearObjectiveDecision();
 			_status = "Waiting for floor object evidence...";
 			if (now - _lastObjectEvidenceUnavailableAt >= TimeSpan.FromSeconds(2))
 			{
 				_lastObjectEvidenceUnavailableAt = now;
-				RecordReplayEvent("floor-object-evidence-unavailable", new
+				RecordReplayEvent?.Invoke("floor-object-evidence-unavailable", new
 				{
 					floor = runtime.Floor,
 					floorGeneration = runtime.Generation,
@@ -507,7 +476,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 				{
 					_lastGraphPendingFloor = dd->Floor;
 					_lastGraphPendingDungeonId = dd->DeepDungeonId;
-					RecordReplayEvent("normal-floor-graph-pending", new
+					RecordReplayEvent?.Invoke("normal-floor-graph-pending", new
 					{
 						floor = dd->Floor,
 						dungeonId = dd->DeepDungeonId,
@@ -548,7 +517,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
             _floorRuntime.AttachBoss(new FloorBossController(dd->Floor, _ctx!, _navHelper!,
                 _pomanderManager, _floorRuntime.Items,
                 (operation, objective) => _floorRuntime.RequireMovementPermission(operation, objective),
-                value => _status = value, RecordReplayEvent, RecordBossCombatSnapshot,
+                value => _status = value, RecordReplayEvent,
                 _floorRuntime, _spinBossMovementFactory,
                 () => _floorRuntime.CoordEscapeActive));
             _floorRuntime.AttachSurvey(new FloorSurveyController(
@@ -579,10 +548,10 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 			}
 			_lastObjectEvidenceTelemetryAt = DateTime.MinValue;
 			_lastObjectEvidenceUnavailableAt = DateTime.MinValue;
+            _missingEvidenceSince = null;
 			_phase = isBossFloor ? FloorPhase.BossFloor : FloorPhase.FloorSetup;
 			_chaseHelper.Reset();
 			_floorRuntime?.ResetPermissionBlocks();
-			if (_ctx != null) _ctx.ClearingTargetId = null;
 			_lastGraphPendingFloor = 255;
 			_lastGraphPendingDungeonId = 0;
 			_floorRuntime!.ResetEngagedTargetProgress();
@@ -594,7 +563,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 			_status = isBossFloor ? "Boss floor" : $"Floor {_floorRuntime.Floor} - initializing";
 			RecordNativeIntuitionState("stable-floor-session-created", force: true, nativeStateAvailable: isBossFloor || _nativeIntuitionSampleAvailable, nativeIntuitionActive: _nativeIntuitionActive);
 			Service.Log.Info($"[FloorPhase] Floor changed to {_floorRuntime.Floor} (generation {_floorRuntime.Generation})");
-			RecordReplayEvent("floor-changed", new
+			RecordReplayEvent?.Invoke("floor-changed", new
 			{
 				floor = _floorRuntime.Floor,
 				floorGeneration = _floorRuntime.Generation,
@@ -611,7 +580,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 
 			if (isBossFloor)
 			{
-				RecordReplayEvent("boss-floor-session-built", new
+				RecordReplayEvent?.Invoke("boss-floor-session-built", new
 				{
 					floor = _floorRuntime.Floor,
 					floorGeneration = _floorRuntime.Generation,
@@ -629,7 +598,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 				var mapData = dd->MapData;
 				for (int i = 0; i < mapData.Length && i < roomFlags.Length; i++)
 					roomFlags[i] = (int)mapData[i];
-				RecordReplayEvent("normal-floor-graph-built", new
+				RecordReplayEvent?.Invoke("normal-floor-graph-built", new
 				{
 					floor = _floorRuntime.Floor,
 					floorGeneration = _floorRuntime.Generation,
@@ -704,11 +673,10 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 			_phase = FloorPhase.FloorSetup;
 			_chaseHelper.Reset();
 			_floorRuntime?.ResetPermissionBlocks();
-			if (_ctx != null) _ctx.ClearingTargetId = null;
 			_lastGraphPendingFloor = 255;
 			_lastGraphPendingDungeonId = 0;
 
-			RecordReplayEvent("floor-session-destroyed", new
+			RecordReplayEvent?.Invoke("floor-session-destroyed", new
 			{
 				previousFloor,
 				floorGeneration = previousGeneration,
@@ -729,12 +697,6 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 				return false;
 
 			return true;
-		}
-
-		private string BuildRecorderSessionName()
-		{
-			string mode = _ctx?.Duty.IsInDuty == true ? "DeepDungeon" : "DeepDungeonIdle";
-			return $"{mode}-ddrun";
 		}
 
         private unsafe void ObserveIntuitionScope(InstanceContentDeepDungeon* dd)
@@ -807,7 +769,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
                     pending.IntuitionAttemptId == info.EvidenceAttemptId)
                     pending.ObserveAuthoritativeConfirmation();
             }
-            RecordReplayEvent("intuition-message-scope", new { floor = dd->Floor, dungeonId = dd->DeepDungeonId,
+            RecordReplayEvent?.Invoke("intuition-message-scope", new { floor = dd->Floor, dungeonId = dd->DeepDungeonId,
                 info.Reason, floorEvidence, inherited,
                 bufferedBeforeRuntime = runtimeInScope == null });
             return true;
@@ -819,14 +781,14 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
             {
                 if (!ObserveScopedIntuitionMessage(info))
                 {
-                    RecordReplayEvent("intuition-message-outside-stable-floor", info);
+                    RecordReplayEvent?.Invoke("intuition-message-outside-stable-floor", info);
                     return;
                 }
             }
 			if (info.Reason is "LogMessage7256" or "LogMessage11251Mazeroot")
 				_floorRuntime?.ObjectEvidence.Invalidate();
 
-			RecordReplayEvent("chat-watchers-state", info);
+			RecordReplayEvent?.Invoke("chat-watchers-state", info);
             if (info.Reason == "LogMessage7274Observed")
             {
                 bool scoped = _floorRuntime is { IsDisposed: false } runtime && _ctx != null &&
@@ -907,7 +869,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 					return;
 
 				_lastNativeIntuitionReadAvailable = false;
-				RecordReplayEvent("intuition-native-state-unavailable", new
+				RecordReplayEvent?.Invoke("intuition-native-state-unavailable", new
 				{
 					checkpoint,
 					availabilityChanged,
@@ -931,7 +893,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 				return;
 
 			_lastNativeIntuitionState = state;
-			RecordReplayEvent("intuition-native-state", new
+			RecordReplayEvent?.Invoke("intuition-native-state", new
 			{
 				checkpoint,
 				materialChanged,
@@ -959,20 +921,12 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 			{
 				RecordNativeIntuitionState("floor-transition-started", force: true);
 			}
-			RecordReplayEvent(isTransitioning ? "floor-transition-started" : "floor-transition-ended", new
+			RecordReplayEvent?.Invoke(isTransitioning ? "floor-transition-started" : "floor-transition-ended", new
 			{
 				floor = currentFloor,
 				phase = _phase.ToString(),
 				status = _status
 			});
-		}
-
-		internal void RecordReplayEvent(string eventType, object data)
-		{
-			if (_runRecorder == null)
-				return;
-
-			_runRecorder.Record(eventType, data);
 		}
 
 		private void DisposeChatWatchers()
@@ -994,7 +948,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
                 if (player != null && _waitingForRevival)
                 {
                     _waitingForRevival = false;
-                    RecordReplayEvent("player-revived", new { floor = dd->Floor, hp = player.CurrentHp });
+                    RecordReplayEvent?.Invoke("player-revived", new { floor = dd->Floor, hp = player.CurrentHp });
                 }
                 return false;
             }
@@ -1004,7 +958,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
                 if (!_waitingForRevival)
                 {
                     _waitingForRevival = true;
-                    RecordReplayEvent("player-dead-waiting-duty-outcome", new
+                    RecordReplayEvent?.Invoke("player-dead-waiting-duty-outcome", new
                     {
                         floor = dd->Floor, hp = player.CurrentHp,
                         raisingActive = dd->Items[(int)FloorInitPlanner.RaisingPomanderSlotIndex].IsActive
@@ -1021,7 +975,7 @@ namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor
 			{
 				_ctx.StatusLine = "Deep Dungeon run failed: player died; manual leave required.";
 				_ctx.StatusIsError = true;
-				RecordReplayEvent("floor-fatal-player-dead", new
+				RecordReplayEvent?.Invoke("floor-fatal-player-dead", new
 				{
 					floor = dd->Floor,
 					dungeonId = dd->DeepDungeonId,

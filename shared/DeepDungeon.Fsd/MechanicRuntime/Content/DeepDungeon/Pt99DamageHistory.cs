@@ -1,4 +1,4 @@
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 internal readonly record struct EncounterDamageEstimate(uint Amount, bool Observed);
 
@@ -29,7 +29,7 @@ internal sealed class Pt99DamageHistory
     private readonly Dictionary<(uint Action, int Stacks), uint> _observed = [];
     private readonly Dictionary<uint, EncounterDamageProfile> _profiles = [];
 
-    internal void SetPlayer(ushort territory, MechanicActorSnapshot player)
+    internal void SetPlayer(ushort territory, EncounterActor player)
     {
         var identity = (territory, player.EntityId, (uint)player.ClassJobId);
         if (_identity == identity) return;
@@ -38,7 +38,7 @@ internal sealed class Pt99DamageHistory
         _profiles.Clear();
     }
 
-    internal EncounterHazard Estimate(EncounterHazard hazard, MechanicActorSnapshot player, DateTime now)
+    internal EncounterHazard Estimate(EncounterHazard hazard, EncounterActor player, DateTime now)
     {
         var (stacks, until) = ReadVulnerability(player, now);
         if (!_profiles.TryGetValue(hazard.ActionId, out var profile))
@@ -66,7 +66,7 @@ internal sealed class Pt99DamageHistory
         return new(tiers, highest, VulnerabilitySeconds);
     }
 
-    internal void Observe(MechanicActorSnapshot player, DateTime now, MechanicEventActionEffect effect)
+    internal void Observe(EncounterActor player, DateTime now, ActionResolution effect)
     {
         foreach (var target in effect.Targets)
         {
@@ -91,9 +91,9 @@ internal sealed class Pt99DamageHistory
         }
     }
 
-    internal static (int Stacks, DateTime Until) ReadVulnerability(MechanicActorSnapshot player, DateTime now)
+    internal static (int Stacks, DateTime Until) ReadVulnerability(EncounterActor player, DateTime now)
     {
-        foreach (var status in player.Statuses)
+        foreach (var status in player.Statuses.Span)
             if (status.Id == VulnerabilityStatus)
                 return (Math.Max(1, (int)status.Extra), status.RemainingSeconds == 0
                     ? DateTime.MaxValue : now.AddSeconds(Math.Abs(status.RemainingSeconds)));

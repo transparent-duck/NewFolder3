@@ -17,11 +17,9 @@ namespace DeepDungeon.Fsd.Dalamud.Map
 
 		// in-memory markers loaded for this session (by territory)
 		private static readonly Dictionary<ushort, List<Marker>> _markersByTerritory = new();
-		private static readonly Dictionary<ushort, int> _validCountByTerritory = new();
 
-		// Last fetch status for UI
+		// Territory whose markers are used by the current run
 		private static ushort _lastTerritory;
-		private static bool _lastFetchSucceeded;
 
 		private sealed class Marker
 		{
@@ -45,14 +43,11 @@ namespace DeepDungeon.Fsd.Dalamud.Map
 			{
 				var terr = (ushort)Service.ClientState.TerritoryType;
 				_lastTerritory = terr;
-				_lastFetchSucceeded = false;
 
 				if (TryFetchFromPalantir_NoLock(terr, out var markers, out var importReport))
 				{
 					SaveImportReport_NoLock(importReport);
 					_markersByTerritory[terr] = markers;
-					_validCountByTerritory[terr] = importReport.ValidMarkerCount;
-					_lastFetchSucceeded = importReport.ValidMarkerCount > 0;
 					if (importReport.QuarantinedMarkerCount > 0)
 					{
 						Service.Log.Warning(
@@ -267,29 +262,6 @@ namespace DeepDungeon.Fsd.Dalamud.Map
 				DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
 			});
 			File.WriteAllText(path, json);
-		}
-
-		public static bool LastFetchFailedForCurrentTerritory
-		{
-			get
-			{
-				lock (_lock)
-				{
-					return !_lastFetchSucceeded && _lastTerritory != 0;
-				}
-			}
-		}
-
-		public static bool HasMarkersForCurrentTerritory
-		{
-			get
-			{
-				lock (_lock)
-				{
-					return _validCountByTerritory.TryGetValue(_lastTerritory, out int validCount) &&
-					       validCount > 0;
-				}
-			}
 		}
 	}
 }

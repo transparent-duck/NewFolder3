@@ -7,14 +7,17 @@ using FFXIVClientStructs.FFXIV.Client.Game.InstanceContent;
 using global::Dalamud.Game.ClientState.Conditions;
 using global::Dalamud.Game.ClientState.Objects.Enums;
 using global::Dalamud.Game.ClientState.Objects.Types;
-using MasterPlayer.MechanicRuntime;
+using PreEcho;
 
 namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor;
 
 internal sealed partial class TerminalRoomController
 {
     private DateTime _terminalTransferStarted, _terminalTransferNextTick, _terminalTransferNextInteract;
+    // PT99 live observation on the boss side, doc/DeepDungeon-Validation.md.
+    private static readonly Vector3 Pt99PortalApproach = new(-600, 0, -311);
     private bool _terminalTransferLandingObserved;
+    private bool _terminalEntrySeen;
 
     public unsafe bool TryUpdateResultTransfer(InstanceContentDeepDungeon* dd)
     {
@@ -41,12 +44,14 @@ internal sealed partial class TerminalRoomController
         if (player == null) return false;
         if (_terminalTransferStarted == default)
         {
-            var entry = orthos ? passage : portal;
-            if (entry == null) return false;
             DestroyFloorRuntime(dd->Floor, orthos ? "eo99-result-transfer" : "pt99-result-transfer");
             _terminalTransferStarted = now;
-            Service.Log.Info($"[ResultRoom] Post-boss transfer: id={entry.GameObjectId}, baseId={entry.BaseId}, position={entry.Position}.");
-            RecordReplayEvent(orthos ? "eo99-result-passage-observed" : "pt99-result-portal-observed", new
+            RecordReplayEvent?.Invoke("result-transfer-start", new { floor = dd->Floor, orthos });
+        }
+        if (!_terminalEntrySeen && (orthos ? passage : portal) is { } entry)
+        {
+            _terminalEntrySeen = true;
+            RecordReplayEvent?.Invoke(orthos ? "eo99-result-passage-observed" : "pt99-result-portal-observed", new
             {
                 floor = dd->Floor, entry.GameObjectId, entry.BaseId,
                 position = new { entry.Position.X, entry.Position.Y, entry.Position.Z }
@@ -54,7 +59,9 @@ internal sealed partial class TerminalRoomController
         }
         if ((now - _terminalTransferStarted).TotalSeconds > 60)
         {
-            StopResultReview("99層通關後前往終局房間逾時；已保留副本，請檢查傳送物件。", now);
+            StopResultReview(_terminalEntrySeen || _terminalTransferLandingObserved
+                ? "99層轉場逾時，已保留副本，請檢查傳送物件。"
+                : "99層開門後未能觀測傳送物件，已保留副本。", now);
             return true;
         }
         if (player.IsCasting || Service.Condition[ConditionFlag.OccupiedInCutSceneEvent] ||
@@ -73,7 +80,7 @@ internal sealed partial class TerminalRoomController
                 _terminalTransferLandingObserved = true;
                 _navHelper.Cancel();
                 Service.Log.Info($"[PT99.Transfer] Jump landing observed at {player.Position}; approaching passage {passage.GameObjectId} at {passage.Position}.");
-                RecordReplayEvent("pt99-result-jump-landing", new
+                RecordReplayEvent?.Invoke("pt99-result-jump-landing", new
                 {
                     passage.GameObjectId, passage.BaseId,
                     player = new { player.Position.X, player.Position.Y, player.Position.Z },
@@ -86,7 +93,25 @@ internal sealed partial class TerminalRoomController
                 StopResultReview("99層傳送裝置導航失敗，已保留副本。", now);
             return true;
         }
-        if (portal == null || _terminalTransferLandingObserved) return true;
+        if (portal == null || _terminalTransferLandingObserved)
+        {
+            if (!orthos && !_terminalEntrySeen && !_terminalTransferLandingObserved &&
+                passage == null && Vector3.DistanceSquared(player.Position, Pt99PortalApproach) > 8 * 8)
+            {
+                Status = _ctx.StatusLine = "99層已通關，靠近已知的傳送物件位置";
+                if (_navHelper.Navigate(Pt99PortalApproach, player.Position, 5f) is
+                    NavigationState.Failed or NavigationState.StuckGiveUp)
+                    StopResultReview("無法靠近99層傳送物件位置，已保留副本。", now);
+            }
+            else
+            {
+                _navHelper.Cancel();
+                Status = _ctx.StatusLine = orthos && !_terminalEntrySeen
+                    ? "正統優雷卡99層已通關，尚無可靠的出口座標，等待傳送裝置載入"
+                    : "99層已通關，等待傳送物件載入";
+            }
+            return true;
+        }
         var navigation = _navHelper.Navigate(portal.Position, player.Position, 2.5f);
         Status = _ctx.StatusLine = "99層已通關：前往終局房間傳送物件";
         if (navigation is NavigationState.Failed or NavigationState.StuckGiveUp)
@@ -99,7 +124,7 @@ internal sealed partial class TerminalRoomController
         GameInteraction.InteractWith(portal, 3f, false, out var failure, out bool dispatched);
         if (dispatched) _navHelper.Cancel();
         Service.Log.Info($"[PT99.Transfer] Portal interaction: id={portal.GameObjectId}, dispatched={dispatched}, reason={failure}; waiting for native result floor.");
-        RecordReplayEvent("pt99-result-portal-interaction", new { portal.GameObjectId, portal.BaseId, dispatched, failure });
+        RecordReplayEvent?.Invoke("pt99-result-portal-interaction", new { portal.GameObjectId, portal.BaseId, dispatched, failure });
         return true;
     }
 }

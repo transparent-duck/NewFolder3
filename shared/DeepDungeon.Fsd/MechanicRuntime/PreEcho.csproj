@@ -1,9 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <!-- 未来から、ほんの少しノイズが届いた。 -->
   <PropertyGroup>
     <TargetFramework>net10.0-windows</TargetFramework>
     <FsdDeepDungeonOnly>true</FsdDeepDungeonOnly>
-    <AssemblyName>DeepDungeon.MechanicRuntime</AssemblyName>
-    <RootNamespace>MasterPlayer.MechanicRuntime</RootNamespace>
+    <AssemblyName>PreEcho</AssemblyName>
+    <RootNamespace>PreEcho</RootNamespace>
     <DefineConstants Condition="'$(FsdDeepDungeonOnly)' == 'true'">$(DefineConstants);FSD_DEEP_DUNGEON_ONLY</DefineConstants>
     <Nullable>enable</Nullable>
     <LangVersion>preview</LangVersion>

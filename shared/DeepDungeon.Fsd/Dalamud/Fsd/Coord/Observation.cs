@@ -38,12 +38,12 @@ internal sealed class Sustained<T> where T : notnull
             _pendingCount = 0;
             return false;
         }
-        if (!EqualityComparer<T>.Default.Equals(value, _pending))
+        if (_pendingCount == 0 || !EqualityComparer<T>.Default.Equals(value, _pending))
         {
             _pending = value;
-            _pendingCount = 1;
+            _pendingCount = 0;
         }
-        else if (++_pendingCount < _requiredSamples)
+        if (++_pendingCount < _requiredSamples)
         {
             return false;
         }

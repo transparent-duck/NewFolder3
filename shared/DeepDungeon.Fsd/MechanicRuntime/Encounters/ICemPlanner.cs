@@ -1,6 +1,6 @@
 using System.Numerics;
 
-namespace DeepDungeon.MechanicPlanning;
+namespace PreEcho.Planning;
 
 // Algorithm-1 iCEM-style control optimizer: diagonal Gaussian refitting,
 // spectral colored noise, 30% elite retention/shift, population decay,

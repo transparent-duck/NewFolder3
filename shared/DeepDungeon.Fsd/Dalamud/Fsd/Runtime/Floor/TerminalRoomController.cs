@@ -18,12 +18,12 @@ internal sealed partial class TerminalRoomController
     private readonly RunContext _ctx;
     private readonly NavigationHelper _navHelper;
     private readonly Action<string> _setStatus;
-    private readonly Action<string, object> RecordReplayEvent;
+    private readonly Action<string, object>? RecordReplayEvent;
     private readonly Action<byte, string> DestroyFloorRuntime;
     private readonly Func<Vector3, Vector3> ResolvePassageWalkingPosition;
     private string Status { set => _setStatus(value); }
 
-    public TerminalRoomController(RunContext context, NavigationHelper navigation, Action<string> setStatus, Action<string, object> record,
+    public TerminalRoomController(RunContext context, NavigationHelper navigation, Action<string> setStatus, Action<string, object>? record,
         Action<byte, string> endFloor, Func<Vector3, Vector3> walkingPosition)
     {
         _ctx = context;
@@ -60,7 +60,7 @@ internal sealed partial class TerminalRoomController
             _resultEntered = true;
             context.TerminalRoomObserved = true;
             _resultStarted = now;
-            RecordReplayEvent("result-room-entered", new
+            RecordReplayEvent?.Invoke("result-room-entered", new
             {
                 floor = context.Duty.Floor, dungeonId = context.Duty.DungeonId,
                 player = new { player.Position.X, player.Position.Y, player.Position.Z },
@@ -72,16 +72,6 @@ internal sealed partial class TerminalRoomController
                 }).ToArray()
             });
             Service.Log.Info("[ResultRoom] Native result floor entered; random-room graph, combat and passage disabled.");
-        }
-        if (context.FarmingPlan?.StopsForTerminalReview == true)
-        {
-            _navHelper.Cancel();
-            context.Navigator.CancelAll();
-            context.TerminalReviewRequested = true;
-            context.StatusLine = Status = $"已到達{context.Duty.Floor}層；停止並保留終局房間，等待地圖／獎勵物件驗收。";
-            RecordReplayEvent("result-room-diagnostic-stop", new { floor = context.Duty.Floor, opened = _resultOpened.Count });
-            Service.Log.Info($"[ResultRoom] Diagnostic boundary reached: floor={context.Duty.Floor}; retained room before reward navigation/interaction.");
-            return;
         }
         if (Service.Condition[ConditionFlag.InCombat] || player.IsCasting) return;
 
@@ -113,7 +103,7 @@ internal sealed partial class TerminalRoomController
                 treasure->State >= Treasure.TreasureState.Opened)
             {
                 _resultOpened.Add(live.GameObjectId);
-                RecordReplayEvent("result-chest-opened", new { live.GameObjectId, live.BaseId,
+                RecordReplayEvent?.Invoke("result-chest-opened", new { live.GameObjectId, live.BaseId,
                     state = (byte)treasure->State, flags = (byte)treasure->Flags });
                 Service.Log.Info($"[ResultRoom] Reward coffer opened id={live.GameObjectId}, baseId={live.BaseId}, state={treasure->State}; inventory receipt/exit still require live verification");
                 _resultChest = null;
@@ -158,7 +148,7 @@ internal sealed partial class TerminalRoomController
         _resultNextInteract = now.Add(InteractionTiming.GetRetryInterval());
         GameInteraction.InteractWith(_resultChest, 3f, false, out var failure, out bool dispatched);
         if (dispatched && _resultInteractedAt == default) _resultInteractedAt = now;
-        RecordReplayEvent("result-chest-interaction", new { _resultChest.GameObjectId,
+        RecordReplayEvent?.Invoke("result-chest-interaction", new { _resultChest.GameObjectId,
             _resultChest.BaseId, dispatched, failure });
     }
 
@@ -176,7 +166,7 @@ internal sealed partial class TerminalRoomController
             _resultExitBefore, exit?.GameObjectId ?? 0, context.DutyFailureObserved))
         {
             FinishResult();
-            RecordReplayEvent("result-altar-completed", new
+            RecordReplayEvent?.Invoke("result-altar-completed", new
             {
                 altar.GameObjectId, altar.BaseId, before = _resultAltarCompletionBefore,
                 after = context.DutyCompletionSequence, evidence = profile.Evidence.ToString(),
@@ -225,7 +215,7 @@ internal sealed partial class TerminalRoomController
             }
             _navHelper.Cancel();
         }
-        RecordReplayEvent("result-altar-interaction", new { altar.GameObjectId, altar.BaseId,
+        RecordReplayEvent?.Invoke("result-altar-interaction", new { altar.GameObjectId, altar.BaseId,
             dispatched, failure, completionBefore });
         Service.Log.Info($"[ResultRoom] Dungeon {context.Duty.DungeonId} altar interaction: id={altar.GameObjectId}, dispatched={dispatched}, reason={failure}; awaiting {profile.Evidence}.");
     }
@@ -234,7 +224,7 @@ internal sealed partial class TerminalRoomController
     {
         _resultFinished = true;
         bool stayInDuty = _ctx.Duty.DungeonId == DungeonCatalog.PalaceOfTheDead.DutyDungeonId ||
-            _ctx.Duty.DungeonId == DungeonCatalog.HeavenOnHigh.DutyDungeonId || _ctx.FarmingPlan?.HoldAfterClear == true;
+            _ctx.Duty.DungeonId == DungeonCatalog.HeavenOnHigh.DutyDungeonId;
         _navHelper.Cancel();
         _ctx.Navigator.CancelAll();
         _ctx.TerminalRewardsRequired = false;
@@ -250,7 +240,7 @@ internal sealed partial class TerminalRoomController
         _navHelper.Cancel();
         _ctx.StatusLine = Status = message;
         _ctx.StatusIsError = true;
-        RecordReplayEvent("result-room-review-required", new
+        RecordReplayEvent?.Invoke("result-room-review-required", new
         {
             message, at = now, opened = _resultOpened.ToArray(),
             objects = Service.GameObjects.Select(obj => new

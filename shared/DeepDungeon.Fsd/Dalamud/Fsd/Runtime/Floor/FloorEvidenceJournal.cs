@@ -94,9 +94,7 @@ internal sealed class FloorEvidenceJournal : IDisposable
                 16 * 1024,
                 FileOptions.Asynchronous);
             await using var writer = new StreamWriter(stream, new UTF8Encoding(false));
-            // One journal per run, with the same ten-run retention as runtime logs.
-            // The old combined journal counts as one historical file until retired.
-            DeepDungeonRunRecorder.RetainApplicableRunLogFiles(journalDirectory, journalPath, "floor-evidence-v*.jsonl");
+            RetainRecentJournals(journalDirectory, journalPath);
             await foreach (var bundle in _pending.Reader.ReadAllAsync())
             {
                 try
@@ -117,6 +115,16 @@ internal sealed class FloorEvidenceJournal : IDisposable
             Service.Log.Error($"[FloorEvidenceJournal] Writer failed for {journalPath}: {ex}");
             _pending.Writer.TryComplete(ex);
         }
+    }
+
+    private static void RetainRecentJournals(string directory, string current)
+    {
+        var older = Directory.EnumerateFiles(directory, "floor-evidence-v*.jsonl")
+            .Where(path => !string.Equals(path, current, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(File.GetLastWriteTimeUtc)
+            .ThenByDescending(Path.GetFileName, StringComparer.Ordinal);
+        foreach (var path in older.Skip(9))
+            File.Delete(path);
     }
 
     private void NotifyObserver(FloorEvidenceBundle bundle)

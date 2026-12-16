@@ -5,10 +5,9 @@ using DeepDungeon.Fsd.Dalamud.Runtime.Helpers;
 using DeepDungeon.Fsd.Dalamud.Runtime.Navigation;
 using Gameplay.Dalamud.Movement;
 using global::Dalamud.Game.ClientState.Conditions;
-using global::Dalamud.Game.ClientState.Objects.SubKinds;
 using global::Dalamud.Game.ClientState.Objects.Types;
 using FFXIVClientStructs.FFXIV.Client.Game.InstanceContent;
-using MasterPlayer.MechanicRuntime;
+using PreEcho;
 
 namespace DeepDungeon.Fsd.Dalamud.Runtime.Floor;
 
@@ -29,9 +28,7 @@ internal sealed class FloorBossController : IDisposable
     // These helpers retain their run lifetime; this floor owner does not dispose or recreate them.
     private readonly Func<string, FloorObjectiveKind, bool> _requireMovementPermission;
     private readonly Action<string> _setStatus;
-    private readonly Action<string, object> _recordReplayEvent;
-    private readonly Action<byte, IPlayerCharacter> _recordBossSnapshot;
-    private DateTime _nextBossDiagnosticAtUtc = DateTime.MinValue;
+    private readonly Action<string, object>? _recordReplayEvent;
     private readonly Func<bool>? _coordEscapeActive;
     private readonly IBossMovementStrategy? _movementStrategy;
     private string? _movementFailure;
@@ -51,7 +48,7 @@ internal sealed class FloorBossController : IDisposable
     public FloorBossController(byte floor, RunContext context, NavigationHelper navigation,
         PomanderManager pomanders, FloorItemExecutor items,
         Func<string, FloorObjectiveKind, bool> requireMovementPermission, Action<string> setStatus,
-        Action<string, object> recordReplayEvent, Action<byte, IPlayerCharacter> recordBossSnapshot,
+        Action<string, object>? recordReplayEvent,
         FloorExplorationController floorRuntime,
         Func<IBossMovementStrategy>? spinBossMovementFactory = null,
         Func<bool>? coordEscapeActive = null)
@@ -65,7 +62,6 @@ internal sealed class FloorBossController : IDisposable
         _requireMovementPermission = requireMovementPermission;
         _setStatus = setStatus;
         _recordReplayEvent = recordReplayEvent;
-        _recordBossSnapshot = recordBossSnapshot;
         UsesSpinStrategy = floorRuntime.Kind == FloorRuntimeKind.Boss &&
             DeepDungeonBossPolicy.UsesSpin(floorRuntime.DungeonId, floor);
         if (!UsesSpinStrategy)
@@ -94,7 +90,7 @@ internal sealed class FloorBossController : IDisposable
         _movementStarted = false;
         try { _movementStrategy?.Stop(); }
         finally { _navHelper.Cancel(); }
-        _recordReplayEvent("boss-movement-stopped", new { floor = _floor, strategy = MovementStrategyName });
+        _recordReplayEvent?.Invoke("boss-movement-stopped", new { floor = _floor, strategy = MovementStrategyName });
     }
 
     internal void SuspendMovement()
@@ -148,7 +144,7 @@ internal sealed class FloorBossController : IDisposable
                     host.Navigation.Cancel();
                 _movementStarted = true;
                 _movementStrategy.Start();
-                _recordReplayEvent("boss-movement-started", new { floor = _floor, strategy = _movementStrategy.Name });
+                _recordReplayEvent?.Invoke("boss-movement-started", new { floor = _floor, strategy = _movementStrategy.Name });
             }
             var status = _movementStrategy.Update(dd);
             if (status != null) Status = status;
@@ -169,7 +165,7 @@ internal sealed class FloorBossController : IDisposable
     {
         if (_lastMechanicReadiness is { } previous && previous.Kind == readiness.Kind && previous.Detail == readiness.Detail) return;
         _lastMechanicReadiness = readiness;
-        _recordReplayEvent("boss-mechanic-readiness", new { floor = _floor, state = readiness.Kind.ToString(), readiness.Detail, readiness.ObservedAt });
+        _recordReplayEvent?.Invoke("boss-mechanic-readiness", new { floor = _floor, state = readiness.Kind.ToString(), readiness.Detail, readiness.ObservedAt });
         if (readiness.Failed) Service.Log.Error($"[FloorPhase] Boss mechanics {readiness.Kind}: {readiness.Detail}");
         else Service.Log.Info($"[FloorPhase] Boss mechanics {readiness.Kind}: {readiness.Detail}");
     }
@@ -189,7 +185,7 @@ internal sealed class FloorBossController : IDisposable
         {
             _preparing = needed;
             _preparationHold.SuppressInput = needed;
-            _recordReplayEvent("boss-preparation", new { floor = _floor, waiting = needed });
+            _recordReplayEvent?.Invoke("boss-preparation", new { floor = _floor, waiting = needed });
         }
         if (!needed) return false;
         Status = "Boss floor - preparing items before approach";
@@ -197,17 +193,8 @@ internal sealed class FloorBossController : IDisposable
     }
 
     // Keep the existing one-second diagnostic cadence for both strategies.
-    private void RecordBossCombatSnapshot()
-    {
-        var player = Service.LocalPlayer;
-        var now = DateTime.UtcNow;
-        if (player == null || now < _nextBossDiagnosticAtUtc) return;
-        _nextBossDiagnosticAtUtc = now.AddSeconds(1);
-        _recordBossSnapshot(_floor, player);
-    }
-
     /// <summary>Maintenance-only update for the selected boss movement
-    /// path: keeps the combat snapshot and buff maintenance while a live
+    /// path: maintains buffs while a live
     /// observed boss exists, sets status — NO Navigate/Cancel on the
     /// shared travel helper.</summary>
     public unsafe void UpdateManagedEncounter(InstanceContentDeepDungeon* dd,
@@ -216,7 +203,6 @@ internal sealed class FloorBossController : IDisposable
         Status = status ?? "Boss floor - managed encounter";
         if (liveEncounter)
         {
-            RecordBossCombatSnapshot();
             if (Service.Condition[ConditionFlag.InCombat]) TryMaintainBossBuffs(dd);
         }
     }
@@ -240,7 +226,6 @@ internal sealed class FloorBossController : IDisposable
         if (!_requireMovementPermission("boss objective", FloorObjectiveKind.DefeatBoss))
             return;
 
-        RecordBossCombatSnapshot();
         // Coord escape owns movement through the shared boundary — every
         // _navHelper write below (Navigate AND Cancel, they share the helper)
         // must stay silent while it holds.
@@ -284,7 +269,7 @@ internal sealed class FloorBossController : IDisposable
             }
 
             BossNavigationResolved = false;
-            _recordReplayEvent("boss-navigation-reset", new
+            _recordReplayEvent?.Invoke("boss-navigation-reset", new
             {
                 floor = dd->Floor,
                 reason = "combat-ended-or-target-lost",

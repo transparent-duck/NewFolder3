@@ -1,7 +1,7 @@
 using System;
 using System.Diagnostics;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 public sealed partial class EncounterHintPlanner
 {

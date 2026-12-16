@@ -1,6 +1,6 @@
-using DeepDungeon.MechanicGeometry;
+using PreEcho.Geometry;
 
-namespace MasterPlayer.MechanicRuntime;
+namespace PreEcho;
 
 internal sealed class Pt50Encounter : EncounterModule
 {
@@ -28,16 +28,16 @@ internal sealed class Pt50Encounter : EncounterModule
                 _windRing = new(new SDDonut(WindCenter, 15, 20), cast.Finish.AddSeconds(.8), EncounterHazardKind.Impact, cast.Caster, true);
                 break;
             case 43538:
-                cast.BindKnockback(context.Player!, 20, DisplacementKind.AwayFromOrigin);
+                cast.BindKnockback(context.LocalPlayer, 20, DisplacementKind.AwayFromOrigin);
                 cast.Displacement = cast.Displacement!.Value with { PathDependentImmunityStatus = 4625 };
                 break;
         }
     }
 
-    protected override void Observe(EncounterContext context, MechanicFeedEvent signal, DateTime time)
+    protected override void Observe(EncounterContext context, EncounterEvent signal, DateTime time)
     {
         _chase.Observe(context, signal, time);
-        if (signal is MechanicEventMapEffect { Index: 1, State: 0x00100004 or 0x00020001 } map)
+        if (signal is ArenaChange { Index: 1, State: 0x00100004 or 0x00020001 } map)
         {
             Center = WindCenter;
             Bounds = map.State == 0x00100004 ? WindArena : WindHole;
@@ -52,7 +52,7 @@ internal sealed class Pt50Encounter : EncounterModule
         if (_sand == null) return basic;
         DateTime expiry = default;
         bool immune = false;
-        foreach (var status in context.Player!.Statuses)
+        foreach (var status in context.LocalPlayer.Statuses.Span)
         {
             if (status.Id == 567) expiry = context.Frame.Now.AddSeconds(Math.Abs(status.RemainingSeconds));
             if (status.Id == 4625) immune = true;
@@ -60,7 +60,7 @@ internal sealed class Pt50Encounter : EncounterModule
         DateTime? windAt = null;
         foreach (var cast in Casts)
             if (cast.Action == 43538) windAt = cast.Finish;
-        var rule = _contact.Observe(_sand, EncounterChaseSequence.Position(context.Player), context.Frame.Now, expiry, immune, windAt);
+        var rule = _contact.Observe(_sand, EncounterChaseSequence.Position(context.LocalPlayer), context.Frame.Now, expiry, immune, windAt);
         return basic with { Residence = rule };
     }
 }

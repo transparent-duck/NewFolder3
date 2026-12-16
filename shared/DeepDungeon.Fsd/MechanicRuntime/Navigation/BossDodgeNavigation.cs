@@ -1,6 +1,6 @@
 using System.Numerics;
-using DeepDungeon.MechanicGeometry;
-namespace MasterPlayer.MechanicRuntime;
+using PreEcho.Geometry;
+namespace PreEcho;
 
 // Ordinary duty navigation only controls the character during a boss telegraph.
 public sealed class BossDodgeNavigation
@@ -20,8 +20,7 @@ public sealed class BossDodgeNavigation
 
     public static bool HasMovementHints(EncounterPlanningSnapshot s) =>
         s.PositionGoal != null || s.MovingObstacles.Length != 0 || s.Hazards.Length != 0 || s.Knockbacks.Length != 0 || s.ChasingHazards.Length != 0
-        || s.Displacement != null || s.PathMechanic != null || s.Hints is { KeepMoving: true } or { Goals.Length: > 0 }
-        or { Mode: not EncounterMovementMode.Normal };
+        || s.Displacement != null || s.PathMechanic != null || s.Hints is { HasWalkConstraint: true };
 
     public void Reset()
     {

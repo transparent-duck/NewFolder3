@@ -1,4 +1,4 @@
-namespace DeepDungeon.MechanicGeometry;
+namespace PreEcho.Geometry;
 
 [SkipLocalsInit]
 public readonly struct Edge(float ax, float ay, float dx, float dy)

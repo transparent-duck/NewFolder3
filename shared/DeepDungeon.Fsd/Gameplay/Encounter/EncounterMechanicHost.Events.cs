@@ -1,16 +1,13 @@
 using System;
 using System.Numerics;
-using MasterPlayer.MechanicRuntime;
+using PreEcho;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.Game.Character;
 using FFXIVClientStructs.FFXIV.Client.Game.Object;
 
 namespace Gameplay.Dalamud.Encounter;
 
-// Action-effect event feed: zone/boss module cast mechanics are event-driven
-// (ws.Actors.CastEvent / OpCastEvent), which only the feed's event queue
-// produces. Frames alone never fire it, leaving ForbiddenZones permanently
-// empty. Maps the native Receive detour onto MechanicEventActionEffect.
+// Packet observations preserve effects that start and finish between samples.
 public sealed partial class EncounterMechanicHost
 {
     private NativeEncounterEvents? _events;
@@ -57,10 +54,10 @@ public sealed partial class EncounterMechanicHost
         {
             var hasReceipt = _effectReceipts.Remove((actorId, header->GlobalSequence), out var receipt);
             var numTargets = header->NumTargets;
-            var targets = Array.Empty<MechanicActionEffectTarget>();
+            var targets = Array.Empty<EffectRecipient>();
             if (numTargets > 0 && targetEntityIds != null && effects != null)
             {
-                targets = new MechanicActionEffectTarget[numTargets];
+                targets = new EffectRecipient[numTargets];
                 for (var i = 0; i < numTargets; ++i)
                 {
                     var raw = new ulong[8];
@@ -85,12 +82,13 @@ public sealed partial class EncounterMechanicHost
                         if ((byte)raw is 31 or 32 or 33) { localKnockback = true; break; }
             var timeline = firstSeen || localKnockback ? MechanicTimelineReader.Capture(casterPtr, actorId,
                 header->ActionId, header->GlobalSequence, DateTime.UtcNow) : null;
-            _eventBuffer.Add(new MechanicEventActionEffect(
-                SanitizeId(actorId), header->ActionType, header->ActionId,
-                SanitizeId(mainTarget), header->AnimationLock,
-                targetPos != null ? *targetPos : Vector3.Zero,
-                header->GlobalSequence, header->SourceSequence, header->RotationInt, targets)
-            { ReceivedAt = hasReceipt ? receipt.At : default, LocalPosition = receipt.Feet, Timeline = timeline });
+            _eventBuffer.Add(new ActionResolution(SanitizeId(actorId), header->ActionId, header->ActionType, targets)
+            {
+                MainTargetId = SanitizeId(mainTarget), AnimationLock = header->AnimationLock,
+                TargetPos = targetPos != null ? *targetPos : Vector3.Zero, RotationInt = header->RotationInt,
+                GlobalSequence = header->GlobalSequence, SourceSequence = header->SourceSequence,
+                ReceivedAt = hasReceipt ? receipt.At : default, LocalPosition = receipt.Feet, Timeline = timeline
+            });
             if (timeline is { } clock && firstSeen)
                 Service.Log.Debug($"[Encounter] timeline-receipt action={header->ActionId} seq={header->GlobalSequence} received={receipt.At:O} observed={clock.ObservedAt:O} timeline={clock.TimelineId} tick={clock.Timestamp:R} speed={clock.Speed:R}");
             LogFirstSeenActionEffect(actorId, header->ActionType, header->ActionId);
@@ -129,41 +127,16 @@ public sealed partial class EncounterMechanicHost
         }
         if (feed != null && category == EncounterControlCategory.DirectorUpdate)
         {
-            _eventBuffer.Add(new MechanicEventDirectorUpdate(observation.Param1, observation.Param2,
+            _eventBuffer.Add(new DutyUpdate(observation.Param1, observation.Param2,
                 observation.Param3, observation.Param4, observation.Param5, observation.Param6));
             return;
         }
         if (feed == null || source == 0)
             return;
-        switch (category)
-        {
-            case EncounterControlCategory.CancelCast:
-                _eventBuffer.Add(new EncounterCastCancelled(source, observation.Param3));
-                break;
-            case EncounterControlCategory.EObjAnimation:
-                _eventBuffer.Add(new MechanicEventEObjAnimation(source, (ushort)observation.Param1, (ushort)observation.Param2));
-                break;
-            case EncounterControlCategory.EObjSetState:
-                _eventBuffer.Add(new MechanicEventEObjSetState(source, (ushort)observation.Param1));
-                break;
-            case EncounterControlCategory.Tether:
-                _eventBuffer.Add(new MechanicEventTether(source, observation.Param2, SanitizeId(observation.Param3)));
-                break;
-            case EncounterControlCategory.TetherCancel:
-                _eventBuffer.Add(new MechanicEventTetherCancel(source));
-                break;
-            case EncounterControlCategory.TargetVFX:
-                _eventBuffer.Add(new MechanicEventVfx(observation.Param1, SanitizeId(observation.Param2), source));
-                break;
-            case EncounterControlCategory.TargetIcon:
-                _eventBuffer.Add(new MechanicEventIcon(observation.Param1,
-                    SanitizeId(observation.Param2), source));
-                break;
-            case EncounterControlCategory.PlayActionTimeline:
-                _eventBuffer.Add(new MechanicEventPlayActionTimeline(source,
-                    (ushort)observation.Param1));
-                break;
-        }
+        if (category == EncounterControlCategory.CancelCast)
+            _eventBuffer.Add(new EncounterCastCancelled(source, observation.Param3));
+        else if (ActorCue.Decode(category, source, observation.Param1, observation.Param2, observation.Param3) is { } cue)
+            _eventBuffer.Add(cue.TargetId == 0xE0000000 ? cue with { TargetId = 0 } : cue);
     }
 
     private static ulong SanitizeId(ulong id) =>
