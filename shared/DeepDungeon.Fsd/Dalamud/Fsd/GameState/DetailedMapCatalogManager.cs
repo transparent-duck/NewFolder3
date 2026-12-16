@@ -770,6 +770,10 @@ internal sealed class DetailedMapCatalogManager : IDisposable
 
     private void ReloadInstalledCatalog()
     {
+        // Leave old files intact without exposing a retired catalog in room previews.
+        if (_catalogBaseUri == null)
+            return;
+
         _currentCatalog = null;
         _currentHoardYield = null;
         _installedPointer = null;
